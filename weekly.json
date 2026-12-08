@@ -1,17 +1,10 @@
 {
-  "week_of": "November 30",
-  "updated": "2026-12-01T06:03:39.947Z",
-  "changes": 20,
-  "projects": [
-    "joban"
-  ],
+  "week_of": "December 7",
+  "updated": "2026-12-08T04:35:25.079Z",
+  "changes": 0,
+  "projects": [],
   "new_pages": [],
-  "headline": "Tinkering on the e-ink morning paper this week",
-  "body": "I've been polishing the e-ink morning paper, the little screen that shows the day's news, weather and to-dos. This round made the type easier to read, added an hour-by-hour weather strip with hand-drawn icons, and gave the layout a portrait version. There's a public preview you can try, and it's been fun to make it feel like a real printed paper.",
-  "items": [
-    "Public preview: press the dial to open full stories",
-    "Turn the dial to move between sections",
-    "Hour-by-hour weather strip with drawn icons",
-    "Easier-to-read fonts, larger sizes, heavier strokes"
-  ]
+  "headline": "A quiet week in the workshop",
+  "body": "Nothing new shipped this week. Probably exams or shifts. Back at it soon.",
+  "items": []
 }
