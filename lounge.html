@@ -861,6 +861,7 @@
             <p class="hint" id="boardStatus">Checking…</p>
             <form class="add-row" id="boardPair"><input inputmode="numeric" maxlength="7" placeholder="Code on the board's screen" aria-label="Pairing code"><button class="btn-brass">Pair</button></form>
             <p class="hint">New board? <a href="board/" style="color:var(--brass)">Install it from a computer</a>, then type the code it shows.</p>
+            <p class="hint" id="spotifyStatus"></p>
           </div>
         </div>
       </div>
@@ -1003,7 +1004,7 @@
   <button class="btn-brass" id="save">Save</button>
 </div>
 
-<script src="eink.js?v=9"></script>
+<script src="eink.js?v=10"></script>
 <script src="pit-bar.js"></script>
 <script>
 const API = "https://lounge.jobanxy.workers.dev";
@@ -1411,6 +1412,14 @@ async function boardStatus() {
       ago == null ? "Paired. It hasn't checked in yet." :
       `Paired. Last checked in ${ago < 1 ? "just now" : ago < 60 ? ago + " min ago" : Math.round(ago / 60) + " h ago"}` + (d.seen.fw ? ` · version ${d.seen.fw}` : "") + ".";
     $("boardPair").hidden = d.paired && ago != null && ago < 30;
+    const sp = await api("/paper/spotify");
+    const el = $("spotifyStatus"); el.textContent = "";
+    if (sp.board_ready) el.textContent = "Spotify: connected. The Right now page shows what's playing.";
+    else {
+      el.append(sp.connected ? "Spotify needs one more permission for the board. " : "Spotify isn't connected. ");
+      const a = document.createElement("a"); a.href = sp.connect; a.textContent = sp.connected ? "Reconnect Spotify" : "Connect Spotify"; a.style.color = "var(--brass)";
+      el.append(a);
+    }
   } catch (e) { $("boardStatus").textContent = e.message; }
 }
 document.addEventListener("submit", async (e) => {

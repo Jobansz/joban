@@ -56,7 +56,7 @@
   function footer(ctx, page, sub, count) {
     rule(ctx, H - 40);
     ctx.font = `14px ${SANS}`;
-    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 2 ? (BOARD && !ed0.playing ? "Turn: page" : "Turn: skip  -  Press: like") : "Turn: page  -  Press: read in full", M, H - 16);
+    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 2 ? (BOARD && !ed0.playing ? "Turn: page" : BOARD ? "Turn: skip  -  Press: like  -  Hold: paper" : "Turn: skip  -  Press: like") : "Turn: page  -  Press: read in full", M, H - 16);
     const n = sub != null ? count : PAGES.length, cur = sub != null ? sub : page;
     for (let i = 0; i < n; i++) {
       const x = W - M - (n - 1 - i) * 18 - 5;
@@ -440,8 +440,38 @@
   };
   // the clock's letters, drawn once in the paper's own font, so the board can set the time itself
   function clockGlyphs() {
-    const c = document.createElement("canvas"), ctx = c.getContext("2d"), out = { box: [8, 24, 356, 110], x: M - 4, base: 120, gap: 10, big: {}, small: {} };
-    const one = (ch, font) => {
+    const out = { box: [8, 24, 356, 110], x: M - 4, base: 120, gap: 10, big: {}, small: {} };
+    for (const ch of "0123456789:") out.big[ch] = glyph(ch, `bold 96px ${SERIF}`);
+    for (const ch of ["AM", "PM"]) out.small[ch] = glyph(ch, `bold 26px ${SERIF}`);
+    return out;
+  }
+  // the Spotify corner, for the board to fill in itself: its frame (label, art border, arrows, empty heart,
+  // footer), where things go, the filled heart, and the two fonts as letters
+  function playingKit() {
+    const S = 266, ax = (W - S) / 2, ay = 384, top = 343;
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const ctx = c.getContext("2d");
+    draw(c, { board_render: true, playing: { song: "", artist: "", liked: false } }, 2, null);
+    ctx.fillStyle = "#fff"; ctx.fillRect(ax, ay, S, S); ctx.fillRect(0, 0, W, top); // only the corner, and an empty art box
+    const frame = bits(ctx, 0, top, W, H - top);
+    const h = document.createElement("canvas"); h.width = W; h.height = H;
+    const hx = h.getContext("2d"); hx.fillStyle = "#fff"; hx.fillRect(0, 0, W, H); hx.fillStyle = "#000"; hx.strokeStyle = "#000";
+    heart(hx, W / 2, ay + S + 72, true);
+    const song = {}, artist = {};
+    for (let i = 32; i < 127; i++) { const ch = String.fromCharCode(i); song[ch] = glyph(ch, `bold 21px ${SERIF}`); artist[ch] = glyph(ch, `16px ${SANS}`); }
+    return { top, art: [ax, ay, S], frame, heart: { x: W / 2 - 24, y: ay + S + 58, ...bits(hx, W / 2 - 24, ay + S + 58, 48, 30) },
+      song: { base: ay + S + 30, max: W - 2 * M, glyphs: song }, artist: { base: ay + S + 52, max: W - 2 * M, glyphs: artist } };
+  }
+  // a rectangle of a canvas as 1-bit rows (set bit = black)
+  function bits(ctx, x0, y0, w, h) {
+    const d = ctx.getImageData(x0, y0, w, h).data, rb = Math.ceil(w / 8), out = new Uint8Array(rb * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4] < 190) out[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
+    let b = ""; for (let i = 0; i < out.length; i += 8192) b += String.fromCharCode(...out.subarray(i, i + 8192));
+    return { w, h, bits: btoa(b) };
+  }
+  // one letter in the paper's font, cropped to its ink, with where it sits from the pen
+  function glyph(ch, font) {
+    const c = document.createElement("canvas"), ctx = c.getContext("2d");
       c.width = 160; c.height = 140; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 160, 140); ctx.fillStyle = "#000"; ctx.font = font; ctx.textBaseline = "alphabetic";
       const adv = ctx.measureText(ch).width; ctx.fillText(ch, 20, 120);
       const d = ctx.getImageData(0, 0, 160, 140).data; let x0 = 160, y0 = 140, x1 = -1, y1 = -1;
@@ -450,11 +480,6 @@
       const w = x1 - x0 + 1, h = y1 - y0 + 1, rb = Math.ceil(w / 8), bytes = new Uint8Array(rb * h);
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[((y + y0) * 160 + x + x0) * 4] < 190) bytes[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
       return { adv, w, h, ox: x0 - 20, oy: y0 - 120, bits: btoa(String.fromCharCode(...bytes)) };
-    };
-    for (const ch of "0123456789:") out.big[ch] = one(ch, `bold 96px ${SERIF}`);
-    for (const ch of ["AM", "PM"]) out.small[ch] = one(ch, `bold 26px ${SERIF}`);
-    out.gap = 6 + 4; // "AM" sits 6px after the time, which itself starts 4px left of the margin
-    return out;
   }
-  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, fontsReady: () => fontsReady };
+  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, fontsReady: () => fontsReady };
 })();
