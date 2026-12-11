@@ -58,4 +58,6 @@ void EPD_3IN97_PartialBW(const UBYTE *now, const UBYTE *before, UWORD x0, UWORD 
 
 extern volatile int EPD_busyTimeouts;
 
+void EPD_3IN97_PartialFull(const UBYTE *now, const UBYTE *before);
+
 #endif

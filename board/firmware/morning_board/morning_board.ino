@@ -33,7 +33,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 8
+#define FW_VERSION 9
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -155,16 +155,10 @@ void tickClock(bool force) {
   int m = t.tm_hour * 60 + t.tm_min;
   if (!force && (m == lastClockMin || t.tm_min % clockEvery)) return;
   lastClockMin = m;
-  int x0, y0, x1, y1; clockWindow(x0, y0, x1, y1);
-  int wb = (x1 - x0) / 8, n = wb * (y1 - y0);
-  uint8_t *before = scratch, *now = scratch + n;
-  for (int y = y0; y < y1; y++) memcpy(before + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
+  memcpy(scratch, bw, BW);
   drawClock(t);
   if (++partials >= 30) { partials = 0; EPD_3IN97_ShowBW(bw); }   // a full refresh now and then clears the ghosting
-  else {
-    for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
-    EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
-  }
+  else EPD_3IN97_PartialFull(bw, scratch);
 }
 
 // ================================================================ the Music page
@@ -273,7 +267,7 @@ void refreshMusic() {
       }
     }
     shownActive = active; shownKey = k;
-    if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialBW(bw, scratch, 0, 0, 800, 480);
+    if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialFull(bw, scratch);
     return;
   }
   if (!active || !songPlaying || elapsed() / 1000 == shownBar) return;
@@ -282,7 +276,7 @@ void refreshMusic() {
   memcpy(scratch, bw, BW);
   drawBar();
   uint32_t t0 = millis();
-  EPD_3IN97_PartialBW(bw, scratch, 0, 0, 800, 480);
+  EPD_3IN97_PartialFull(bw, scratch);
   lastRefreshMs = millis() - t0; barTickCount++;
 }
 

@@ -804,3 +804,18 @@ void EPD_3IN97_PartialBW(const UBYTE *now, const UBYTE *before, UWORD x0, UWORD 
     }
     EPD_3IN97_TurnOnDisplay_Part();
 }
+
+// a partial refresh of the whole page, set up exactly like a full one (same memory layout),
+// with what was there before in the "old" plane: only pixels that changed flip, nothing blinks
+void EPD_3IN97_PartialFull(const UBYTE *now, const UBYTE *before)
+{
+    EPD_3IN97_Init();
+    EPD_3IN97_SendCommand(0x3C); EPD_3IN97_SendData(0x80);   // leave the border alone
+    EPD_3IN97_SendCommand(0x4E); EPD_3IN97_SendData(0x00); EPD_3IN97_SendData(0x00);
+    EPD_3IN97_SendCommand(0x4F); EPD_3IN97_SendData(0x00); EPD_3IN97_SendData(0x00);
+    EPD_3IN97_WriteRam(0x26, before, 48000);
+    EPD_3IN97_SendCommand(0x4E); EPD_3IN97_SendData(0x00); EPD_3IN97_SendData(0x00);
+    EPD_3IN97_SendCommand(0x4F); EPD_3IN97_SendData(0x00); EPD_3IN97_SendData(0x00);
+    EPD_3IN97_WriteRam(0x24, now, 48000);
+    EPD_3IN97_TurnOnDisplay_Part();
+}
