@@ -855,7 +855,13 @@
           <div class="field"><label>Wakes up on</label><div class="seg small" id="psStart"><button type="button" data-v="0">The paper</button><button type="button" data-v="1">Today's work</button><button type="button" data-v="2">Right now</button></div></div>
           <div class="row-sw" style="margin-top:22px"><span>Night mode <small>screen freezes, no chime</small></span><label class="sw"><input type="checkbox" id="psNightOn"><span></span></label></div>
           <div class="two"><div class="field"><label for="psNightFrom">From</label><input type="time" id="psNightFrom"></div><div class="field"><label for="psNightTo">Until</label><input type="time" id="psNightTo"></div></div>
-          <p class="hint" style="margin-top:16px">Board settings take effect once the e-ink board is set up.</p>
+          <div class="row-sw"><span>Upside down <small>if the wheel ended up on the other side</small></span><label class="sw"><input type="checkbox" id="psFlip"><span></span></label></div>
+          <div class="pairbox">
+            <span class="eyebrow" style="display:block;margin-top:22px">The board</span>
+            <p class="hint" id="boardStatus">Checking…</p>
+            <form class="add-row" id="boardPair"><input inputmode="numeric" maxlength="7" placeholder="Code on the board's screen" aria-label="Pairing code"><button class="btn-brass">Pair</button></form>
+            <p class="hint">New board? <a href="board/" style="color:var(--brass)">Install it from a computer</a>, then type the code it shows.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -997,7 +1003,7 @@
   <button class="btn-brass" id="save">Save</button>
 </div>
 
-<script src="eink.js?v=8"></script>
+<script src="eink.js?v=9"></script>
 <script src="pit-bar.js"></script>
 <script>
 const API = "https://lounge.jobanxy.workers.dev";
@@ -1063,7 +1069,7 @@ async function loadPaper() {
     const [e, s] = await Promise.all([api("/paper/edition"), api("/paper/settings")]);
     edition = e.edition; settings = s.settings; sha = s.sha;
     if (settings?.board && einkPage === 0) einkPage = settings.board.start_page || 0; // the board wakes on this page
-    renderEdition(); renderSettings(); renderPaperSettings(); updateAlarmTag();
+    renderEdition(); renderSettings(); renderPaperSettings(); updateAlarmTag(); boardStatus();
     if (location.hash === "#study") loadStudy();
   } catch (err) { $("clipDate").textContent = err.message; }
 }
@@ -1396,6 +1402,25 @@ function renderSettings() {
 }
 
 
+// ---------- the board: paired? last seen? ----------
+async function boardStatus() {
+  try {
+    const d = await api("/paper/board");
+    const ago = d.seen ? Math.round((Date.now() - d.seen.at) / 60000) : null;
+    $("boardStatus").textContent = !d.paired ? "Not paired yet." :
+      ago == null ? "Paired. It hasn't checked in yet." :
+      `Paired. Last checked in ${ago < 1 ? "just now" : ago < 60 ? ago + " min ago" : Math.round(ago / 60) + " h ago"}` + (d.seen.fw ? ` · version ${d.seen.fw}` : "") + ".";
+    $("boardPair").hidden = d.paired && ago != null && ago < 30;
+  } catch (e) { $("boardStatus").textContent = e.message; }
+}
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "boardPair") return;
+  e.preventDefault();
+  const inp = e.target.querySelector("input");
+  try { const d = await api("/paper/board", { method: "POST", body: JSON.stringify({ code: inp.value }) }); inp.value = ""; $("boardStatus").textContent = d.bertrand; setTimeout(boardStatus, 20000); }
+  catch (err) { $("boardStatus").textContent = err.message; }
+});
+
 // ---------- the paper's settings ----------
 var KIND_NAMES = { word: "Word", prediction: "Prediction", art: "Art", quote: "Quote", fact: "Fun fact", riddle: "Riddle", onthisday: "On this day", off: "Nothing" };
 var prevPlace = "";
@@ -1489,6 +1514,7 @@ function renderPaperSettings() {
   $("psDevice").value = st.spotify.device; $("psDevice").oninput = () => { st.spotify.device = $("psDevice").value; dirty(); };
   seg("psClock", st.board.clock_minutes, (v) => (st.board.clock_minutes = Number(v)));
   seg("psStart", st.board.start_page, (v) => (st.board.start_page = Number(v)));
+  $("psFlip").checked = !!st.board.flip; $("psFlip").onchange = () => { st.board.flip = $("psFlip").checked; dirty(); };
   $("psNightOn").checked = st.board.night_on; $("psNightOn").onchange = () => { st.board.night_on = $("psNightOn").checked; dirty(); };
   $("psNightFrom").value = st.board.night_from; $("psNightFrom").onchange = () => { st.board.night_from = $("psNightFrom").value || "23:30"; dirty(); };
   $("psNightTo").value = st.board.night_to; $("psNightTo").onchange = () => { st.board.night_to = $("psNightTo").value || "06:30"; dirty(); };

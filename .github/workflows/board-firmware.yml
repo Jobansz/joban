@@ -1,0 +1,44 @@
+name: Build the board's firmware
+
+# Any change to the firmware builds it and publishes it on joban.me/board/:
+# the install page uses the full image; boards already on Wi-Fi pick up the update by themselves.
+on:
+  push:
+    paths: ["board/firmware/**", ".github/workflows/board-firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: board-firmware
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Tools
+        run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32@3.3.0 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli lib install "WiFiManager@2.0.17" "ArduinoJson@7.4.2"
+      - name: Build
+        run: |
+          arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,FlashMode=qio" \
+            --export-binaries --output-dir out board/firmware/morning_board
+          ls -la out
+      - name: Publish
+        run: |
+          v=$(grep -oP '#define FW_VERSION \K[0-9]+' board/firmware/morning_board/morning_board.ino)
+          cp out/morning_board.ino.merged.bin board/morning-board-full.bin
+          cp out/morning_board.ino.bin board/morning-board.bin
+          printf '{"version":%s,"url":"https://joban.me/board/morning-board.bin","built":"%s"}\n' "$v" "$(date -u +%FT%TZ)" > board/firmware.json
+          printf '{"name":"Morning Paper board","version":"%s","new_install_prompt_erase":true,"builds":[{"chipFamily":"ESP32-S3","parts":[{"path":"morning-board-full.bin","offset":0}]}]}\n' "$v" > board/install-manifest.json
+          git config user.name "board-builder"
+          git config user.email "board-builder@users.noreply.github.com"
+          git add board/morning-board-full.bin board/morning-board.bin board/firmware.json board/install-manifest.json
+          git diff --cached --quiet || git commit -m "Board firmware v$v"
+          git pull --rebase -q && git push

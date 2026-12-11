@@ -1,0 +1,435 @@
+// The Morning Paper board: Waveshare ESP32-S3-ePaper-3.97.
+//
+// Bernard (the Lounge worker) hands over each page already drawn, by the same code as the Lounge
+// preview, so the board shows exactly what the preview shows. The board only:
+//   - sets the clock on the "Right now" page itself (partial refresh, every 1/5/15 minutes),
+//   - turns pages with the side wheel (turn = page, press = read in full / back),
+//   - rings the alarm through the speaker (press = snooze, turn = stop),
+//   - and updates itself over Wi-Fi when a new version is published on joban.me.
+//
+// First start: it opens a Wi-Fi network called "Morning Paper" to be told the home Wi-Fi,
+// then shows a 6-digit code to type into the Lounge. Nothing secret is built into this file.
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiManager.h>
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <HTTPUpdate.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <ESP_I2S.h>
+#include <mbedtls/base64.h>
+#include <time.h>
+#include <math.h>
+#include "DEV_Config.h"
+#include "EPD_3in97.h"
+#include "fonts.h"
+#include "es8311.h"
+#include "certs.h"
+
+#define FW_VERSION 1
+static const char *API = "https://lounge.jobanxy.workers.dev";
+static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
+
+// the side wheel (low when pressed)
+#define KEY_UP 4
+#define KEY_PRESS 5
+#define KEY_DOWN 6
+// audio
+#define I2C_SDA 41
+#define I2C_SCL 42
+#define I2S_MCK 13
+#define I2S_BCK 14
+#define I2S_LRCK 47
+#define I2S_DOUT 48
+#define I2S_DIN 21
+#define PA_CTRL 39
+#define RATE 24000
+
+// ---------------------------------------------------------------- pages
+const int PW = 480, PH = 800;            // the page, standing up
+const size_t G2 = 96000, BW = 48000;     // bytes: a 4-grey page, a black/white page
+struct View { int page, sub; bool grey; String file, sha; uint8_t *data; };
+View views[24]; int nViews = 0;
+String editionId = "";
+uint8_t *bw = nullptr, *bwBefore = nullptr, *scratch = nullptr;
+int curPage = 0, curSub = -1;             // sub -1 = the page itself
+bool flip = false;
+
+// the clock's letters, drawn in the paper's font by Bernard's side
+struct Glyph { float adv; int w, h, ox, oy; uint8_t *bits; };
+Glyph big[11], smallAM, smallPM; bool haveGlyphs = false;
+int boxX, boxY, boxW, boxH, clockX, clockBase, clockGap;
+
+// ---------------------------------------------------------------- settings from the Lounge
+int alarmAt[7];                           // minutes after midnight per weekday (0 = Sunday), -1 = off
+int snoozeMin = 9, volume = 6, fadeIn = 30, clockEvery = 1, startPage = 0;
+volatile int soundId = 0;               // 0 bells, 1 marimba, 2 soft rise
+bool nightOn = false; int nightFrom = 23 * 60 + 30, nightTo = 6 * 60 + 30;
+
+Preferences prefs;
+String key;                               // this board's own pass to Bernard
+I2SClass i2s;
+es8311_handle_t codec = nullptr;
+
+// ================================================================ drawing on a page
+// standing-up (x, y) -> the panel's (X, Y), as render-board.mjs packs them
+static inline void mapXY(int x, int y, int &X, int &Y) {
+  X = y; Y = 479 - x;
+  if (flip) { X = 799 - X; Y = 479 - Y; }
+}
+static inline void bwSet(int x, int y, bool black) {
+  if (x < 0 || y < 0 || x >= PW || y >= PH) return;
+  int X, Y; mapXY(x, y, X, Y);
+  uint8_t &b = bw[Y * 100 + (X >> 3)], m = 0x80 >> (X & 7);
+  if (black) b &= ~m; else b |= m;
+}
+// Waveshare's bitmap fonts, scaled up for the board's own messages
+void text(int x, int y, const char *s, sFONT &f, int scale) {
+  int rb = (f.Width + 7) / 8;
+  for (; *s; s++, x += f.Width * scale) {
+    if (*s < 32 || *s > 126) continue;
+    const uint8_t *c = f.table + (*s - 32) * f.Height * rb;
+    for (int r = 0; r < f.Height; r++) for (int col = 0; col < f.Width; col++)
+      if (c[r * rb + col / 8] & (0x80 >> (col % 8)))
+        for (int a = 0; a < scale; a++) for (int b = 0; b < scale; b++) bwSet(x + col * scale + b, y + r * scale + a, true);
+  }
+}
+void textCentre(int y, const char *s, sFONT &f, int scale) { text((PW - (int)strlen(s) * f.Width * scale) / 2, y, s, f, scale); }
+void rule(int y, int t) { for (int i = 0; i < t; i++) for (int x = 22; x < PW - 22; x++) bwSet(x, y + i, true); }
+
+// a whole screen of the board's own words (setting up, pairing, updating)
+void message(const char *title, const char *l1, const char *l2 = "", const char *l3 = "", const char *big = nullptr) {
+  memset(bw, 0xFF, BW);
+  text(22, 40, "Morning Paper", Font24, 2);
+  rule(96, 3); rule(102, 1);
+  text(22, 150, title, Font24, 1);
+  text(22, 200, l1, Font16, 1); text(22, 226, l2, Font16, 1); text(22, 252, l3, Font16, 1);
+  if (big) textCentre(340, big, Font24, 4);
+  EPD_3IN97_ShowBW(bw);
+  EPD_3IN97_Sleep();
+}
+
+// ================================================================ the clock
+void drawGlyph(const Glyph &g, int penX, int base) {
+  int rb = (g.w + 7) / 8;
+  for (int r = 0; r < g.h; r++) for (int c = 0; c < g.w; c++)
+    if (g.bits[r * rb + c / 8] & (0x80 >> (c % 8))) bwSet(penX + g.ox + c, base + g.oy + r, true);
+}
+bool timeKnown() { return time(nullptr) > 1700000000; }
+void drawClock(const struct tm &t) {
+  for (int y = boxY; y < boxY + boxH; y++) for (int x = boxX; x < boxX + boxW; x++) bwSet(x, y, false);
+  char s[8]; snprintf(s, sizeof s, "%d:%02d", (t.tm_hour + 11) % 12 + 1, t.tm_min);
+  float pen = clockX;
+  for (char *p = s; *p; p++) { const Glyph &g = big[*p == ':' ? 10 : *p - '0']; drawGlyph(g, (int)lroundf(pen), clockBase); pen += g.adv; }
+  drawGlyph(t.tm_hour < 12 ? smallAM : smallPM, (int)lroundf(pen - clockX) + clockX + clockGap, clockBase);
+}
+// the clock's box on the panel, widened to whole bytes
+void clockWindow(int &x0, int &y0, int &x1, int &y1) {
+  int ax, ay, bx, by; mapXY(boxX, boxY, ax, ay); mapXY(boxX + boxW - 1, boxY + boxH - 1, bx, by);
+  x0 = min(ax, bx) & ~7; x1 = (max(ax, bx) + 8) & ~7; y0 = min(ay, by); y1 = max(ay, by) + 1;
+}
+int partials = 0, lastClockMin = -1;
+void tickClock(bool force) {
+  if (!haveGlyphs || !timeKnown() || curPage != 2 || curSub != -1) return;
+  struct tm t; getLocalTime(&t);
+  int m = t.tm_hour * 60 + t.tm_min;
+  if (!force && (m == lastClockMin || t.tm_min % clockEvery)) return;
+  lastClockMin = m;
+  int x0, y0, x1, y1; clockWindow(x0, y0, x1, y1);
+  int wb = (x1 - x0) / 8, n = wb * (y1 - y0);
+  uint8_t *before = scratch, *now = scratch + n;
+  for (int y = y0; y < y1; y++) memcpy(before + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
+  drawClock(t);
+  if (++partials >= 30) { partials = 0; EPD_3IN97_ShowBW(bw); }   // a full refresh now and then clears the ghosting
+  else {
+    for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
+    EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
+  }
+  EPD_3IN97_Sleep();
+}
+
+// ================================================================ showing a page
+int detailCount(int page) { int n = 0; for (int i = 0; i < nViews; i++) if (views[i].page == page && views[i].sub >= 0) n++; return n; }
+View *findView(int page, int sub) { for (int i = 0; i < nViews; i++) if (views[i].page == page && views[i].sub == sub && views[i].data) return &views[i]; return nullptr; }
+void show() {
+  View *v = findView(curPage, curSub);
+  if (!v) { message("Waiting for the paper", "Bernard hasn't handed over", "today's pages yet.", "They'll appear here on their own."); return; }
+  if (v->grey) {
+    const uint8_t *src = v->data;
+    if (flip) { for (size_t i = 0; i < G2; i++) { uint8_t b = src[G2 - 1 - i]; scratch[i] = (b >> 6) | ((b >> 2) & 0x0C) | ((b << 2) & 0x30) | (b << 6); } src = scratch; }
+    // Show4Gray needs its own scratch; use the black/white buffers back to back (they're one allocation)
+    EPD_3IN97_Show4Gray(src, bw);
+    memset(bw, 0xFF, BW);
+  } else {
+    memset(bw, 0xFF, BW);
+    for (int y = 0; y < 480; y++) for (int x = 0; x < 800; x++) {
+      int i = y * 800 + x;
+      if (((v->data[i >> 2] >> (6 - 2 * (i & 3))) & 3) < 2) {
+        int X = flip ? 799 - x : x, Y = flip ? 479 - y : y;
+        bw[Y * 100 + (X >> 3)] &= ~(0x80 >> (X & 7));
+      }
+    }
+    if (curPage == 2 && curSub == -1 && haveGlyphs && timeKnown()) { struct tm t; getLocalTime(&t); drawClock(t); lastClockMin = t.tm_hour * 60 + t.tm_min; }
+    EPD_3IN97_ShowBW(bw);
+    partials = 0;
+  }
+  EPD_3IN97_Sleep();
+}
+
+// ================================================================ talking to Bernard
+NetworkClientSecure tls;
+bool get(const String &path, HTTPClient &http) {
+  http.setTimeout(20000);
+  if (!http.begin(tls, String(API) + path)) return false;
+  http.addHeader("Authorization", "Bearer " + key);
+  http.addHeader("X-Board-Firmware", String(FW_VERSION));
+  return true;
+}
+bool readAll(HTTPClient &http, uint8_t *dst, size_t want) {
+  WiFiClient *s = http.getStreamPtr(); size_t got = 0; uint32_t t0 = millis();
+  while (got < want && millis() - t0 < 30000) {
+    int a = s->available();
+    if (a > 0) got += s->readBytes(dst + got, min((size_t)a, want - got)); else delay(5);
+  }
+  return got == want;
+}
+uint8_t *b64(const char *in, size_t &n) {
+  size_t len = strlen(in); uint8_t *out = (uint8_t *)ps_malloc(len); n = 0;
+  if (out) mbedtls_base64_decode(out, len, &n, (const uint8_t *)in, len);
+  return out;
+}
+void loadGlyph(Glyph &g, JsonObject o) {
+  g.adv = o["adv"]; g.w = o["w"]; g.h = o["h"]; g.ox = o["ox"]; g.oy = o["oy"];
+  size_t n; if (g.bits) free(g.bits); g.bits = b64(o["bits"] | "", n);
+}
+bool fetchGlyphs() {
+  HTTPClient http; if (!get("/board/glyphs", http)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  JsonDocument d; DeserializationError e = deserializeJson(d, http.getString()); http.end();
+  if (e) return false;
+  boxX = d["box"][0]; boxY = d["box"][1]; boxW = d["box"][2]; boxH = d["box"][3];
+  clockX = d["x"]; clockBase = d["base"]; clockGap = d["gap"];
+  const char *chars = "0123456789:";
+  for (int i = 0; i < 11; i++) { char k[2] = { chars[i], 0 }; loadGlyph(big[i], d["big"][k]); }
+  loadGlyph(smallAM, d["small"]["AM"]); loadGlyph(smallPM, d["small"]["PM"]);
+  return haveGlyphs = true;
+}
+int hm(const char *s) { int h, m; return s && sscanf(s, "%d:%d", &h, &m) == 2 ? h * 60 + m : -1; }
+void updateFirmware(JsonObject fw);
+
+// every few minutes: new pages? new settings? new firmware?
+bool poll() {
+  HTTPClient http; if (!get("/board/manifest", http)) return false;
+  int code = http.GET();
+  if (code == 401) { http.end(); prefs.remove("key"); ESP.restart(); }
+  if (code != 200) { http.end(); return false; }
+  JsonDocument d; DeserializationError e = deserializeJson(d, http.getString()); http.end();
+  if (e) return false;
+
+  JsonObject s = d["settings"];
+  const char *days[7] = { "sun", "mon", "tue", "wed", "thu", "fri", "sat" };
+  for (int i = 0; i < 7; i++) { const char *v = s["alarm"][days[i]] | "off"; alarmAt[i] = strcmp(v, "off") ? hm(v) : -1; }
+  snoozeMin = s["snooze_minutes"] | 9;
+  { const char *sn = s["chime"]["sound"] | "bells"; soundId = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
+  volume = s["chime"]["volume"] | 6; fadeIn = s["chime"]["fade_in_seconds"] | 30;
+  JsonObject b = s["board"];
+  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 2);
+  nightOn = b["night_on"] | false; nightFrom = hm(b["night_from"] | "23:30"); nightTo = hm(b["night_to"] | "06:30");
+  bool newFlip = b["flip"] | false;
+
+  JsonObject fw = d["firmware"];
+  if (!fw.isNull() && (int)(fw["version"] | 0) > FW_VERSION) updateFirmware(fw);
+
+  JsonObject ed = d["edition"];
+  if (ed.isNull()) return true;
+  String id = ed["id"] | "";
+  if (id == editionId && newFlip == flip) return true;
+  if (!haveGlyphs || id != editionId) fetchGlyphs();
+  // download the pages that changed, into fresh buffers, then swap them in
+  View next[24]; int n = 0;
+  for (JsonObject v : ed["views"].as<JsonArray>()) {
+    if (n >= 24) break;
+    View &w = next[n]; w.page = v["page"]; w.sub = v["sub"].isNull() ? -1 : (int)v["sub"]; w.grey = v["grey"]; w.file = (const char *)v["file"]; w.sha = (const char *)v["sha"]; w.data = nullptr;
+    for (int i = 0; i < nViews; i++) if (views[i].sha == w.sha && views[i].data) { w.data = views[i].data; views[i].data = nullptr; }
+    if (!w.data) {
+      HTTPClient h; if (!get("/board/view?f=" + w.file, h) || h.GET() != 200) { h.end(); continue; }
+      w.data = (uint8_t *)ps_malloc(G2);
+      if (!w.data || !readAll(h, w.data, G2)) { free(w.data); w.data = nullptr; h.end(); continue; }
+      h.end();
+    }
+    n++;
+  }
+  for (int i = 0; i < nViews; i++) if (views[i].data) free(views[i].data);
+  for (int i = 0; i < n; i++) views[i] = next[i];
+  nViews = n; editionId = id; flip = newFlip;
+  curPage = startPage; curSub = -1;
+  return true;
+}
+
+void updateFirmware(JsonObject fw) {
+  message("Updating", "A new version of the board", "is installing. It restarts", "by itself in about a minute.");
+  NetworkClientSecure c; c.setCACert(ROOT_CAS);
+  httpUpdate.rebootOnUpdate(true);
+  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  httpUpdate.update(c, (const char *)(fw["url"] | ""));
+  show(); // only reached if it failed: carry on with the old version
+}
+
+// ================================================================ pairing
+void pair() {
+  if (key.length() != 64) {
+    char k[65]; for (int i = 0; i < 32; i++) snprintf(k + 2 * i, 3, "%02x", (uint8_t)esp_random());
+    key = k; prefs.putString("key", key);
+  }
+  String shown = "";
+  while (true) {
+    HTTPClient http;
+    if (get("/board/hello", http)) {
+      int code = http.POST("");
+      if (code == 200) {
+        JsonDocument d; deserializeJson(d, http.getString());
+        if (d["paired"] | false) { http.end(); return; }
+        String c = d["code"] | "";
+        if (c.length() == 6 && c != shown) {
+          shown = c; String spaced = c.substring(0, 3) + " " + c.substring(3);
+          message("Pair this board", "In the Lounge, open the Morning", "Paper room and type this code", "under The board:", spaced.c_str());
+        }
+      }
+      http.end();
+    }
+    delay(5000);
+  }
+}
+
+// ================================================================ the alarm
+volatile bool ringing = false; volatile uint32_t ringStart = 0;
+uint32_t snoozeUntil = 0; int firedKey = -1;
+void chimeTask(void *) {
+  int16_t buf[480]; float t = 0; const float dt = 1.0f / RATE;
+  while (true) {
+    if (!ringing) { t = 0; vTaskDelay(50); continue; }
+    float fade = fadeIn > 0 ? min(1.0f, (millis() - ringStart) / (fadeIn * 1000.0f)) : 1.0f;
+    float gain = 0.08f + 0.92f * fade;
+    for (int i = 0; i < 480; i++, t += dt) {
+      float v = 0;
+      if (soundId == 1) {            // four notes, round and short, then a rest
+        const float notes[4] = { 523.25f, 659.25f, 783.99f, 659.25f };
+        float cyc = fmodf(t, 2.4f); int k = (int)(cyc / 0.35f);
+        if (k < 4) { float u = cyc - k * 0.35f; float e = expf(-u * 9); v = e * (sinf(6.2832f * notes[k] * u) + 0.25f * sinf(6.2832f * notes[k] * 4 * u)); }
+      } else if (soundId == 2) {    // slow rising notes that swell in
+        const float notes[5] = { 440.0f, 493.88f, 554.37f, 659.25f, 739.99f };
+        float cyc = fmodf(t, 5.0f); int k = (int)(cyc / 0.9f);
+        if (k < 5) { float u = cyc - k * 0.9f; float e = sinf(3.1416f * min(1.0f, u / 0.9f)); v = 0.8f * e * sinf(6.2832f * notes[k] * u); }
+      } else {                              // bells: a struck bell, every 2.5 seconds
+        float u = fmodf(t, 2.5f), e = expf(-u * 1.6f);
+        v = e * (sinf(6.2832f * 660 * u) + 0.5f * sinf(6.2832f * 1320 * u) + 0.35f * sinf(6.2832f * 1822 * u) + 0.2f * sinf(6.2832f * 3564 * u)) * 0.5f;
+      }
+      buf[i] = (int16_t)(constrain(v * gain, -1.0f, 1.0f) * 26000);
+    }
+    i2s.write((uint8_t *)buf, sizeof buf);
+  }
+}
+void startRinging() {
+  if (codec) es8311_voice_volume_set(codec, 40 + volume * 5, nullptr);
+  digitalWrite(PA_CTRL, HIGH);
+  ringStart = millis(); ringing = true;
+}
+void stopRinging() { ringing = false; delay(60); digitalWrite(PA_CTRL, LOW); }
+void checkAlarm() {
+  if (!timeKnown()) return;
+  struct tm t; getLocalTime(&t);
+  int m = t.tm_hour * 60 + t.tm_min, k = t.tm_yday * 1440 + m;
+  if (ringing && millis() - ringStart > 15 * 60000UL) stopRinging(); // nobody's there: give up after 15 minutes
+  if (!ringing && snoozeUntil && millis() > snoozeUntil) { snoozeUntil = 0; startRinging(); }
+  if (!ringing && alarmAt[t.tm_wday] == m && firedKey != k) { firedKey = k; snoozeUntil = 0; startRinging(); }
+}
+
+// ================================================================ the wheel
+int keyNow() { return !digitalRead(KEY_UP) ? 1 : !digitalRead(KEY_DOWN) ? 2 : !digitalRead(KEY_PRESS) ? 3 : 0; }
+uint32_t lastInput = 0, lastPoll = 0, lastKeyAt = 0; int held = 0; bool pending = false;
+void onKey(int k) {
+  lastInput = millis();
+  if (ringing) { if (k == 3) { stopRinging(); snoozeUntil = millis() + snoozeMin * 60000UL; } else stopRinging(); return; }
+  if (snoozeUntil && k != 3) { snoozeUntil = 0; return; }   // turning during a snooze switches the alarm off for today
+  int n = detailCount(curPage);
+  if (k == 3) { if (curSub == -1 && n > 0) curSub = 0; else curSub = -1; }
+  else if (curSub >= 0) curSub = (curSub + (k == 2 ? 1 : n - 1)) % n;
+  else { curPage = (curPage + (k == 2 ? 1 : 2)) % 3; }
+}
+
+// ================================================================ start
+bool inNight() {
+  if (!nightOn || !timeKnown()) return false;
+  struct tm t; getLocalTime(&t); int m = t.tm_hour * 60 + t.tm_min;
+  return nightFrom <= nightTo ? (m >= nightFrom && m < nightTo) : (m >= nightFrom || m < nightTo);
+}
+
+void setup() {
+  Serial.begin(115200);
+  for (int i = 0; i < 7; i++) alarmAt[i] = -1;
+  pinMode(KEY_UP, INPUT_PULLUP); pinMode(KEY_DOWN, INPUT_PULLUP); pinMode(KEY_PRESS, INPUT_PULLUP);
+  bw = (uint8_t *)ps_malloc(G2);            // black/white page + room for Show4Gray's two planes
+  scratch = (uint8_t *)ps_malloc(G2);
+  DEV_Module_Init();
+  prefs.begin("paper", false);
+  key = prefs.getString("key", "");
+
+  // sound
+  Wire.begin(I2C_SDA, I2C_SCL);
+  pinMode(PA_CTRL, OUTPUT); digitalWrite(PA_CTRL, LOW);
+  codec = es8311_create(I2C_NUM_0, ES8311_ADDRRES_0);
+  if (codec) {
+    es8311_clock_config_t clk = { .mclk_inverted = false, .sclk_inverted = false, .mclk_from_mclk_pin = true, .mclk_frequency = RATE * 256, .sample_frequency = RATE };
+    es8311_init(codec, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16);
+    es8311_microphone_config(codec, false);
+  }
+  i2s.setPins(I2S_BCK, I2S_LRCK, I2S_DOUT, I2S_DIN, I2S_MCK);
+  i2s.begin(I2S_MODE_STD, RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT);
+  xTaskCreatePinnedToCore(chimeTask, "chime", 6144, nullptr, 2, nullptr, 0);
+
+  // Wi-Fi: remembered, or asked for through the board's own network
+  WiFiManager wm;
+  wm.setTitle("Morning Paper");
+  wm.setAPCallback([](WiFiManager *) {
+    message("Hello", "On your phone, join the Wi-Fi", "network \"Morning Paper\", then pick", "your home Wi-Fi and type its password.");
+  });
+  wm.setConnectTimeout(30);
+  if (!wm.autoConnect("Morning Paper")) ESP.restart();
+  configTzTime(TZ_PACIFIC, "pool.ntp.org", "time.google.com");
+  tls.setCACert(ROOT_CAS);
+
+  pair();
+  message("Fetching the paper", "Bernard is bringing today's", "pages over.");
+  for (int i = 0; i < 20 && !timeKnown(); i++) delay(250);
+  poll();
+  lastPoll = millis();
+  show();
+}
+
+void loop() {
+  // the wheel: one step per click; a few quick clicks turn several pages, then it draws once
+  int k = keyNow();
+  if (k && !held && millis() - lastKeyAt > 120) { held = k; lastKeyAt = millis(); bool was = ringing || snoozeUntil; onKey(k); if (!was) pending = true; }
+  if (!k) held = 0;
+  if (pending && millis() - lastKeyAt > 350) { pending = false; show(); }
+
+  checkAlarm();
+  bool night = inNight();
+  if (!night && !pending) tickClock(false);
+
+  // after 15 quiet minutes, go back to the page it wakes up on
+  if (!night && lastInput && millis() - lastInput > 15 * 60000UL && (curPage != startPage || curSub != -1)) { lastInput = 0; curPage = startPage; curSub = -1; show(); }
+
+  if (millis() - lastPoll > 5 * 60000UL || !lastPoll) {
+    lastPoll = millis();
+    if (WiFi.status() != WL_CONNECTED) WiFi.reconnect();
+    else if (!ringing && !night) {
+      String before = editionId; bool fl = flip;
+      if (poll() && (editionId != before || flip != fl)) show();
+    }
+  }
+  delay(10);
+}

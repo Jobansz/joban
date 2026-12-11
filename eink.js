@@ -44,8 +44,10 @@
   const ascii = (s) => String(s || "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
   const rule = (ctx, y, h = 1) => ctx.fillRect(M, y, W - 2 * M, h);
   const label = (ctx, t, y) => { ctx.font = `bold 14px ${SANS}`; ctx.fillText(t, M, y); };
-  const sample = (ctx, x, y) => { ctx.font = `bold 10px ${SANS}`; ctx.lineWidth = 1; const w = ctx.measureText("SAMPLE").width + 8; ctx.strokeRect(x - w, y - 10, w, 13); ctx.fillText("SAMPLE", x - w + 4, y); };
+  const sample = (ctx, x, y) => { if (BOARD) return; ctx.font = `bold 10px ${SANS}`; ctx.lineWidth = 1; const w = ctx.measureText("SAMPLE").width + 8; ctx.strokeRect(x - w, y - 10, w, 13); ctx.fillText("SAMPLE", x - w + 4, y); };
+  let BOARD = false; // drawing for the real panel: the board adds the clock itself and has no sample stand-ins
   function statusIcons(ctx, y) { // wifi + battery, top right
+    if (BOARD) return;
     const x = W - M;
     ctx.lineWidth = 1.5; ctx.strokeRect(x - 26, y - 10, 22, 11); ctx.fillRect(x - 4, y - 7, 2, 5); ctx.fillRect(x - 24, y - 8, 15, 7);
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(x - 44, y + 1, 4 + i * 4, Math.PI * 1.25, Math.PI * 1.75); ctx.stroke(); }
@@ -54,7 +56,7 @@
   function footer(ctx, page, sub, count) {
     rule(ctx, H - 40);
     ctx.font = `14px ${SANS}`;
-    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 2 ? "Turn: skip  -  Press: like" : "Turn: page  -  Press: read in full", M, H - 16);
+    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 2 ? (BOARD && !ed0.playing ? "Turn: page" : "Turn: skip  -  Press: like") : "Turn: page  -  Press: read in full", M, H - 16);
     const n = sub != null ? count : PAGES.length, cur = sub != null ? sub : page;
     for (let i = 0; i < n; i++) {
       const x = W - M - (n - 1 - i) * 18 - 5;
@@ -238,9 +240,11 @@
   function now(ctx, ed) {
     const t = new Date();
     statusIcons(ctx, 30);
-    ctx.font = `bold 96px ${SERIF}`; const tw = ctx.measureText(hm(t)).width;
-    ctx.fillText(hm(t), M - 4, 120);
-    ctx.font = `bold 26px ${SERIF}`; ctx.fillText(t.getHours() < 12 ? "AM" : "PM", M + tw + 6, 120);
+    if (!BOARD) {
+      ctx.font = `bold 96px ${SERIF}`; const tw = ctx.measureText(hm(t)).width;
+      ctx.fillText(hm(t), M - 4, 120);
+      ctx.font = `bold 26px ${SERIF}`; ctx.fillText(t.getHours() < 12 ? "AM" : "PM", M + tw + 6, 120);
+    }
     const al = nextAlarm(ed);
     ctx.textAlign = "right";
     ctx.font = `bold 13px ${SANS}`; ctx.fillText("ALARM", W - M, 72);
@@ -265,6 +269,25 @@
     ctx.font = `italic 18px ${SERIF}`; para(ctx, ascii(w.dress), M, 306, W - 2 * M, 2, 23);
     rule(ctx, 342);
     // now playing
+    if (BOARD && !ed.playing) { // Spotify isn't on the board yet: what's coming up instead of a made-up song
+      let y = 368;
+      label(ctx, "COMING UP", y); y += 36;
+      const sh = ed.shift, items = [];
+      if (sh) items.push(["Work", `${ascii(sh.where)}, ${ascii(sh.time)}`]);
+      if (ed.shift_tomorrow) items.push(["Tmrw", `${ascii(ed.shift_tomorrow.where)}, ${ascii(ed.shift_tomorrow.time)}`]);
+      for (const d of (ed.due || []).slice(0, 7 - items.length)) {
+        const m = String(d.when || "").match(/^(\w{3}),?\s+\w+\s+(\d{1,2})/);
+        items.push([m ? `${m[1]} ${m[2]}` : "", (d.course ? d.course + ": " : "") + ascii(d.title)]);
+      }
+      if (!items.length) { ctx.font = `italic 20px ${SERIF}`; ctx.fillText("A clear road ahead.", M, y); return; }
+      for (const [when, what] of items) {
+        if (y > H - 70) break;
+        ctx.font = `bold 17px ${SANS}`; ctx.fillText(when, M, y);
+        ctx.font = `17px ${SANS}`; ctx.fillText(wrap(ctx, what, W - 2 * M - 70, 1)[0] || "", M + 70, y);
+        y += 40;
+      }
+      return;
+    }
     const p = ed.playing || SAMPLE.playing;
     label(ctx, "NOW PLAYING", 368); if (!ed.playing) sample(ctx, W - M, 367);
     const S = 266, ax = (W - S) / 2, ay = 384;
@@ -354,7 +377,9 @@
     img.src = window.EINK_PROXY && /^https:\/\/www\.artic\.edu\//.test(url) ? window.EINK_PROXY + encodeURIComponent(url) : url;
   }
   // draw a page, then make it look like the panel: pure black/white text, 4-grey dithered pictures
+  let ed0 = {};
   function draw(canvas, ed, page, sub) {
+    BOARD = !!(ed && ed.board_render); ed0 = ed || {};
     const ctx = canvas.getContext("2d");
     canvas.width = W; canvas.height = H;
     ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; ctx.textBaseline = "alphabetic";
@@ -413,5 +438,23 @@
     word: SAMPLE.daily,
     prediction: { kind: "TODAY'S PREDICTION", title: "Fortune favours", text: "Ethics gets finished before lunch. Someone at work asks to swap a shift. You say yes to the second coffee." },
   };
-  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount };
+  // the clock's letters, drawn once in the paper's own font, so the board can set the time itself
+  function clockGlyphs() {
+    const c = document.createElement("canvas"), ctx = c.getContext("2d"), out = { box: [8, 24, 356, 110], x: M - 4, base: 120, gap: 10, big: {}, small: {} };
+    const one = (ch, font) => {
+      c.width = 160; c.height = 140; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 160, 140); ctx.fillStyle = "#000"; ctx.font = font; ctx.textBaseline = "alphabetic";
+      const adv = ctx.measureText(ch).width; ctx.fillText(ch, 20, 120);
+      const d = ctx.getImageData(0, 0, 160, 140).data; let x0 = 160, y0 = 140, x1 = -1, y1 = -1;
+      for (let y = 0; y < 140; y++) for (let x = 0; x < 160; x++) if (d[(y * 160 + x) * 4] < 190) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      if (x1 < 0) return { adv, w: 0, h: 0, ox: 0, oy: 0, bits: "" };
+      const w = x1 - x0 + 1, h = y1 - y0 + 1, rb = Math.ceil(w / 8), bytes = new Uint8Array(rb * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[((y + y0) * 160 + x + x0) * 4] < 190) bytes[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
+      return { adv, w, h, ox: x0 - 20, oy: y0 - 120, bits: btoa(String.fromCharCode(...bytes)) };
+    };
+    for (const ch of "0123456789:") out.big[ch] = one(ch, `bold 96px ${SERIF}`);
+    for (const ch of ["AM", "PM"]) out.small[ch] = one(ch, `bold 26px ${SERIF}`);
+    out.gap = 6 + 4; // "AM" sits 6px after the time, which itself starts 4px left of the margin
+    return out;
+  }
+  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, fontsReady: () => fontsReady };
 })();

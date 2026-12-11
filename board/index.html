@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install the Morning Paper board</title>
+<meta name="robots" content="noindex">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { --bg: #15100c; --panel: #1d1611; --line: rgba(201,164,106,.28); --brass: #c9a46a; --cream: #f1e6d2; --muted: #a8977f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(ellipse at top, #2a1f17, var(--bg) 60%); color: var(--cream); font: 16px/1.6 Inter, system-ui, sans-serif; min-height: 100vh; }
+  main { max-width: 620px; margin: 0 auto; padding: 56px 24px 80px; }
+  .eyebrow { font-size: .72rem; letter-spacing: .28em; text-transform: uppercase; color: var(--brass); }
+  h1 { font: italic 600 2.4rem/1.1 Fraunces, Georgia, serif; margin: 10px 0 8px; }
+  .lede { color: var(--muted); margin: 0 0 36px; }
+  ol { list-style: none; counter-reset: s; padding: 0; margin: 0; }
+  li { counter-increment: s; position: relative; padding: 18px 0 18px 52px; border-top: 1px solid var(--line); }
+  li::before { content: counter(s); position: absolute; left: 0; top: 16px; width: 32px; height: 32px; border: 1px solid var(--brass); border-radius: 50%; display: grid; place-items: center; color: var(--brass); font: 600 .9rem Fraunces, serif; }
+  li b { display: block; font-weight: 600; margin-bottom: 2px; }
+  li span { color: var(--muted); font-size: .92rem; }
+  .install { margin: 34px 0 26px; padding: 26px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); text-align: center; }
+  esp-web-install-button button, .fake { font: 600 1rem Inter, sans-serif; background: var(--brass); color: #1b130c; border: 0; border-radius: 999px; padding: 13px 30px; cursor: pointer; }
+  .no { color: var(--muted); font-size: .9rem; }
+  .note { color: var(--muted); font-size: .86rem; border-left: 2px solid var(--line); padding-left: 14px; margin-top: 26px; }
+  a { color: var(--brass); }
+</style>
+</head>
+<body>
+<main>
+  <span class="eyebrow">The Lounge · Morning Paper</span>
+  <h1>Install the board</h1>
+  <p class="lede">A one-time job on a computer. After this the board updates itself over Wi-Fi.</p>
+
+  <ol>
+    <li><b>Open this page on your PC in Chrome or Edge.</b><span>Safari and Firefox can't talk to USB devices.</span></li>
+    <li><b>Plug the board into the PC with the USB-C cable.</b><span>Use a cable that carries data, not a charge-only one.</span></li>
+    <li><b>Press Install, choose the board, then Install again.</b><span>It's usually listed as "USB JTAG/serial debug unit". Takes about a minute.</span></li>
+    <li><b>Unplug it and set it on your desk.</b><span>It shows instructions: join the Wi-Fi network "Morning Paper" from your phone and pick your home Wi-Fi.</span></li>
+    <li><b>Type the 6-digit code it shows into the Lounge.</b><span>Morning Paper room → The board. Your paper appears a moment later.</span></li>
+  </ol>
+
+  <div class="install">
+    <esp-web-install-button manifest="install-manifest.json">
+      <button slot="activate">Install</button>
+      <span slot="unsupported" class="no">This browser can't install it. Open this page in Chrome or Edge on a computer.</span>
+      <span slot="not-allowed" class="no">This page has to be opened over https.</span>
+    </esp-web-install-button>
+  </div>
+
+  <p class="note">Board not showing up in the list? Hold the <b>BOOT</b> button on the back while you plug it in, let go, then press Install again. On Windows, if it still doesn't appear, try a different USB port.</p>
+  <p class="note">Wiping it and starting over is the same steps. Installing erases its Wi-Fi and pairing, so it'll ask for both again.</p>
+</main>
+</body>
+</html>
