@@ -33,7 +33,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 5
+#define FW_VERSION 6
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
 
@@ -147,7 +147,7 @@ void clockWindow(int &x0, int &y0, int &x1, int &y1) {
   int ax, ay, bx, by; mapXY(boxX, boxY, ax, ay); mapXY(boxX + boxW - 1, boxY + boxH - 1, bx, by);
   x0 = min(ax, bx) & ~7; x1 = (max(ax, bx) + 8) & ~7; y0 = min(ay, by); y1 = max(ay, by) + 1;
 }
-int partials = 0, lastClockMin = -1;
+int partials = 0, lastClockMin = -1, barTicks = 0;
 void tickClock(bool force) {
   if (!haveGlyphs || !timeKnown() || curPage != 2 || curSub != -1) return;
   struct tm t; getLocalTime(&t);
@@ -206,7 +206,7 @@ void drawBar() {
   float wb = 0; for (char c : b) wb += barGlyph(c).adv;
   float x = barX; for (char c : a) { drawGlyph(barGlyph(c), (int)lroundf(x), barTimes); x += barGlyph(c).adv; }
   x = barX + barW - wb; for (char c : b) { drawGlyph(barGlyph(c), (int)lroundf(x), barTimes); x += barGlyph(c).adv; }
-  shownBar = barFill() * 1000 + elapsed() / 15000;
+  shownBar = elapsed() / 1000;
 }
 void drawMusic() {
   memset(bw, 0xFF, BW);
@@ -258,7 +258,7 @@ void show() {
 }
 
 // the Music page while it's up: a new song or a like redraws the page without a flash;
-// otherwise just the time bar moves, every 15 seconds or so
+// otherwise just the time bar's strip ticks along, once a second
 void refreshMusic() {
   if (curPage != 3 || curSub != -1) return;
   bool active = songActive() && haveKit; String k = songId + (songLiked ? "+" : "");
@@ -278,7 +278,7 @@ void refreshMusic() {
     EPD_3IN97_Sleep();
     return;
   }
-  if (!active || !songPlaying || barFill() * 1000 + elapsed() / 15000 == shownBar) return;
+  if (!active || !songPlaying || elapsed() / 1000 == shownBar) return;
   // just the bar's strip
   int ax, ay, bx, by; mapXY(0, barY - 2, ax, ay); mapXY(PW - 1, barTimes + 3, bx, by);
   int x0 = min(ax, bx) & ~7, x1 = min(800, (max(ax, bx) + 8) & ~7), y0 = min(ay, by), y1 = max(ay, by) + 1;
@@ -287,7 +287,14 @@ void refreshMusic() {
   for (int y = y0; y < y1; y++) memcpy(before + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
   drawBar();
   for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
-  if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
+  // a once-a-second tick only touches this strip; about once a minute the strip is wiped (a quick
+  // blink of just the bar, black then back) to clear the faint ghosting, instead of flashing the whole page
+  if (++barTicks >= 60) {
+    barTicks = 0;
+    uint8_t *ink = now + n; memset(ink, 0x00, n);
+    EPD_3IN97_PartialBW(ink, before, x0, y0, x1, y1);
+    EPD_3IN97_PartialBW(now, ink, x0, y0, x1, y1);
+  } else EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
   EPD_3IN97_Sleep();
 }
 
