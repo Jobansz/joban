@@ -56,4 +56,6 @@ void EPD_3IN97_ShowBW(const UBYTE *bw);
 void EPD_3IN97_Show4Gray(const UBYTE *g2, UBYTE *scratch);
 void EPD_3IN97_PartialBW(const UBYTE *now, const UBYTE *before, UWORD x0, UWORD y0, UWORD x1, UWORD y1);
 
+extern volatile int EPD_busyTimeouts;
+
 #endif

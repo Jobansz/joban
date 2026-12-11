@@ -33,9 +33,10 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 6
+#define FW_VERSION 7
 static const char *API = "https://lounge.jobanxy.workers.dev";
-static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
+static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
+char curTz[40] = "";
 
 // the side wheel (low when pressed)
 #define KEY_UP 4
@@ -279,32 +280,24 @@ void refreshMusic() {
     return;
   }
   if (!active || !songPlaying || elapsed() / 1000 == shownBar) return;
-  // just the bar's strip
-  int ax, ay, bx, by; mapXY(0, barY - 2, ax, ay); mapXY(PW - 1, barTimes + 3, bx, by);
-  int x0 = min(ax, bx) & ~7, x1 = min(800, (max(ax, bx) + 8) & ~7), y0 = min(ay, by), y1 = max(ay, by) + 1;
-  int wb = (x1 - x0) / 8, n = wb * (y1 - y0);
-  uint8_t *before = scratch, *now = scratch + n;
-  for (int y = y0; y < y1; y++) memcpy(before + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
+  // just the bar moves: the whole screen is sent as a partial refresh, and only the pixels that
+  // changed (the bar and its times) actually flip, so nothing else blinks
+  memcpy(scratch, bw, BW);
   drawBar();
-  for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
-  // a once-a-second tick only touches this strip; about once a minute the strip is wiped (a quick
-  // blink of just the bar, black then back) to clear the faint ghosting, instead of flashing the whole page
-  if (++barTicks >= 60) {
-    barTicks = 0;
-    uint8_t *ink = now + n; memset(ink, 0x00, n);
-    EPD_3IN97_PartialBW(ink, before, x0, y0, x1, y1);
-    EPD_3IN97_PartialBW(now, ink, x0, y0, x1, y1);
-  } else EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
+  EPD_3IN97_PartialBW(bw, scratch, 0, 0, 800, 480);
   EPD_3IN97_Sleep();
 }
 
 // ================================================================ talking to Bernard
+String playingNote = "";
+String lastNote() { return "busy:" + String(EPD_busyTimeouts) + " playing:" + playingNote + " up:" + String(millis() / 60000) + "m"; }
 NetworkClientSecure tls;
 bool get(const String &path, HTTPClient &http) {
   http.setTimeout(20000);
   if (!http.begin(tls, String(API) + path)) return false;
   http.addHeader("Authorization", "Bearer " + key);
   http.addHeader("X-Board-Firmware", String(FW_VERSION));
+  http.addHeader("X-Board-Note", lastNote());
   return true;
 }
 bool readAll(HTTPClient &http, uint8_t *dst, size_t want) {
@@ -405,8 +398,9 @@ bool fetchArt(const String &url) {
 void pollPlaying() {
   lastSongPoll = millis();
   if (!haveKit) fetchKit();
-  HTTPClient http; if (!get("/board/playing", http)) return;
-  if (http.GET() != 200) { http.end(); return; }
+  HTTPClient http; if (!get("/board/playing", http)) { playingNote = "nobegin"; return; }
+  int code = http.GET(); playingNote = String(code);
+  if (code != 200) { http.end(); return; }
   JsonDocument d; DeserializationError e = deserializeJson(d, http.getString()); http.end();
   if (e) return;
   String id = d["id"] | "";
@@ -445,6 +439,8 @@ bool poll() {
   nightOn = b["night_on"] | false; nightFrom = hm(b["night_from"] | "23:30"); nightTo = hm(b["night_to"] | "06:30");
   bool newFlip = b["flip"] | false;
 
+  const char *tz = d["tz"] | "";
+  if (*tz && strcmp(tz, curTz)) { strlcpy(curTz, tz, sizeof curTz); setenv("TZ", curTz, 1); tzset(); }
   JsonObject fw = d["firmware"];
   if (!fw.isNull() && (int)(fw["version"] | 0) > FW_VERSION) updateFirmware(fw);
 

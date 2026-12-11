@@ -28,6 +28,7 @@
 #
 ******************************************************************************/
 #include "EPD_3in97.h"
+volatile int EPD_busyTimeouts = 0;
 #include "Debug.h"
 #include <time.h> 
 
@@ -79,7 +80,10 @@ static void EPD_3IN97_ReadBusy(void)
 {
     Debug("e-Paper busy\r\n");
     DEV_Delay_ms(100);
+    // never wait forever: a refresh takes a few seconds at most, so give up after 10 and let the board carry on
+    unsigned long t0 = millis();
     while(DEV_Digital_Read(EPD_BUSY_PIN) == 1) {      //LOW: idle, HIGH: busy
+        if (millis() - t0 > 10000) { EPD_busyTimeouts++; break; }
         DEV_Delay_ms(10);
     }
     Debug("e-Paper busy release\r\n");
