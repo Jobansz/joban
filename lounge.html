@@ -1014,7 +1014,7 @@
   <button class="btn-brass" id="save">Save</button>
 </div>
 
-<script src="eink.js?v=12"></script>
+<script src="eink.js?v=13"></script>
 <script src="pit-bar.js"></script>
 <script>
 const API = "https://lounge.jobanxy.workers.dev";
@@ -1428,7 +1428,7 @@ async function boardStatus() {
     const ago = d.seen ? Math.round((Date.now() - d.seen.at) / 60000) : null;
     $("boardStatus").textContent = !d.paired ? "Not paired yet." :
       ago == null ? "Paired. It hasn't checked in yet." :
-      `Paired. Last checked in ${ago < 1 ? "just now" : ago < 60 ? ago + " min ago" : Math.round(ago / 60) + " h ago"}` + (d.seen.fw ? ` · version ${d.seen.fw}` : "") + ".";
+      `Paired. Last checked in ${ago < 1 ? "just now" : ago < 60 ? ago + " min ago" : Math.round(ago / 60) + " h ago"}` + (d.seen.fw ? ` · version ${d.seen.fw}` : "") + (d.seen.battery && d.seen.battery !== "-1" ? ` · battery ${d.seen.battery.replace("+", "")}%${d.seen.battery.endsWith("+") ? ", charging" : ""}` : "") + ".";
     $("boardPair").hidden = d.paired && ago != null && ago < 30;
     const sp = await api("/paper/spotify");
     const el = $("spotifyStatus"); el.textContent = "";

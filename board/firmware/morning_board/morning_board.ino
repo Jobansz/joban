@@ -33,7 +33,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 9
+#define FW_VERSION 10
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -67,6 +67,8 @@ bool flip = false;
 // the clock's letters, drawn in the paper's font by Bernard's side
 struct Glyph { float adv; int w, h, ox, oy; uint8_t *bits; };
 Glyph big[11], smallAM, smallPM; bool haveGlyphs = false;
+const char *STATUS_CHARS = "0123456789:% APMUSB+";
+Glyph statusG[20];
 int boxX, boxY, boxW, boxH, clockX, clockBase, clockGap;
 
 // the Music page: its frame and letters, drawn in the paper's fonts by Bernard's side
@@ -76,7 +78,7 @@ uint8_t *frameBits = nullptr, *heartEmpty = nullptr, *heartFull = nullptr;
 int songCx = 240, artX, artY, artS, songBase, songLH, songMax, artistGap, artistMax, heartDX, heartDY, barX, barY, barW, barH, barTimes;
 // what's playing
 String songId = "", songName = "", songArtist = "";
-bool songPlaying = false, songLiked = false, shownActive = false; String shownKey = "";
+bool songPlaying = false, songLiked = false, shownActive = false; String shownKey = "", shownSong = "";
 uint32_t lastPlayingAt = 0, lastSongPoll = 0, progressAt = 0; int progressMs = 0, durationMs = 0, shownBar = -1;
 uint8_t *artBits = nullptr;   // artS x artS, 1 = black
 
@@ -129,6 +131,55 @@ void message(const char *title, const char *l1, const char *l2 = "", const char 
   EPD_3IN97_Sleep();
 }
 
+// ================================================================ battery and the status line
+// the power chip (AXP2101-style, at 0x34 on the same I2C as the speaker): charge %, charging, battery present
+#define PMU 0x34
+int lastStatusMin = -1, lastStatusPct = -2;
+void drawGlyph(const Glyph &g, int penX, int base);
+bool timeKnown();
+int batPct = -1; bool batCharging = false; uint32_t lastBatRead = 0;
+uint8_t pmuRead(uint8_t r) { Wire.beginTransmission(PMU); Wire.write(r); if (Wire.endTransmission(false)) return 0; Wire.requestFrom(PMU, 1); return Wire.available() ? Wire.read() : 0; }
+void pmuSetBit(uint8_t r, int bit) { uint8_t v = pmuRead(r) | (1 << bit); Wire.beginTransmission(PMU); Wire.write(r); Wire.write(v); Wire.endTransmission(); }
+void pmuInit() { pmuSetBit(0x68, 0); pmuSetBit(0x18, 3); }   // battery detection, fuel gauge on
+void readBattery() {
+  lastBatRead = millis();
+  bool present = pmuRead(0x00) & 0x08;
+  batPct = present ? min(100, (int)pmuRead(0xA4)) : -1;
+  batCharging = present && ((pmuRead(0x01) >> 5) & 0x03) == 0x01;
+}
+float statusWidth(const String &t) { float w = 0; for (char c : t) { const char *p = strchr(STATUS_CHARS, c); if (p) w += statusG[p - STATUS_CHARS].adv; } return w; }
+// top right of every page: the time (not on the clock page, which has a big one) and the battery
+void drawStatus() {
+  if (!haveGlyphs) return;
+  int right = PW - 22, top = 8;
+  for (int y = 2; y < 28; y++) for (int x = right - 190; x < right + 2; x++) bwSet(x, y, false);
+  int ix = right - 24;
+  if (batPct >= 0) {                                     // the battery: outline, nub, fill
+    for (int x = ix; x < ix + 22; x++) { bwSet(x, top + 2, true); bwSet(x, top + 13, true); }
+    for (int y = top + 2; y < top + 14; y++) { bwSet(ix, y, true); bwSet(ix + 21, y, true); }
+    for (int y = top + 5; y < top + 11; y++) { bwSet(ix + 22, y, true); bwSet(ix + 23, y, true); }
+    int f = (18 * batPct + 50) / 100; for (int y = top + 4; y < top + 12; y++) for (int x = ix + 2; x < ix + 2 + f; x++) bwSet(x, y, true);
+  }
+  String t = batPct >= 0 ? String(batCharging ? "+" : "") + String(batPct) + "%" : "USB";
+  if (!(curPage == 2 && curSub == -1) && timeKnown()) {
+    struct tm tm; getLocalTime(&tm);
+    char b[12]; snprintf(b, sizeof b, "%d:%02d %s   ", (tm.tm_hour + 11) % 12 + 1, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
+    t = String(b) + t;
+  }
+  float x = (batPct >= 0 ? ix - 6 : right) - statusWidth(t);
+  for (char c : t) { const char *p = strchr(STATUS_CHARS, c); if (!p) continue; const Glyph &g = statusG[p - STATUS_CHARS]; if (g.bits) drawGlyph(g, (int)lroundf(x), top + 13); x += g.adv; }
+  lastStatusMin = timeKnown() ? (int)(time(nullptr) / 60) : -1; lastStatusPct = batPct;
+}
+
+void statusInto2bpp(uint8_t *g2) {
+  memset(bw, 0xFF, BW); drawStatus();
+  for (int y = 2; y < 28; y++) for (int x = PW - 214; x < PW - 18; x++) {
+    int X, Y; mapXY(x, y, X, Y); int i = Y * 800 + X;
+    uint8_t lvl = (bw[Y * 100 + (X >> 3)] & (0x80 >> (X & 7))) ? 3 : 0;
+    g2[i >> 2] = (g2[i >> 2] & ~(0xC0 >> (2 * (i & 3)))) | (lvl << (6 - 2 * (i & 3)));
+  }
+}
+
 // ================================================================ the clock
 void drawGlyph(const Glyph &g, int penX, int base) {
   int rb = (g.w + 7) / 8;
@@ -157,7 +208,7 @@ void tickClock(bool force) {
   if (!force && (m == lastClockMin || t.tm_min % clockEvery)) return;
   lastClockMin = m;
   memcpy(scratch, bw, BW);
-  drawClock(t);
+  drawClock(t); drawStatus();
   if (++partials >= 30) { partials = 0; EPD_3IN97_ShowBW(bw); }   // a full refresh now and then clears the ghosting
   else EPD_3IN97_PartialFull(bw, scratch);
 }
@@ -213,6 +264,7 @@ void drawMusic() {
   int ab = songBase + max(0, n - 1) * songLH + artistGap;
   String art1[1]; if (wrapLines(artistF.g, songArtist, artistMax, 1, art1)) centred(artistF.g, art1[0], ab);
   blit(songLiked ? heartFull : heartEmpty, songCx + heartDX, ab + heartDY, 48, 30);
+  drawStatus();
 }
 
 // ================================================================ showing a page
@@ -224,13 +276,15 @@ void show() {
   if (curPage == 3 && curSub == -1) {
     if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 8000) pollPlaying();
     shownActive = songActive() && haveKit; shownKey = songId + (songLiked ? "+" : "");
-    if (shownActive) { drawMusic(); EPD_3IN97_ShowBW(bw); partials = 0; return; }
+    if (shownActive) { drawMusic(); shownSong = songId; EPD_3IN97_ShowBW(bw); partials = 0; return; }
   }
   View *v = findView(curPage, curSub);
   if (!v) { message("Waiting for the paper", "Bernard hasn't handed over", "today's pages yet.", "They'll appear here on their own."); return; }
   if (v->grey) {
     const uint8_t *src = v->data;
-    if (flip) { for (size_t i = 0; i < G2; i++) { uint8_t b = src[G2 - 1 - i]; scratch[i] = (b >> 6) | ((b >> 2) & 0x0C) | ((b << 2) & 0x30) | (b << 6); } src = scratch; }
+    if (flip) { for (size_t i = 0; i < G2; i++) { uint8_t b = src[G2 - 1 - i]; scratch[i] = (b >> 6) | ((b >> 2) & 0x0C) | ((b << 2) & 0x30) | (b << 6); } }
+    else memcpy(scratch, src, G2);
+    statusInto2bpp(scratch); src = scratch;
     // Show4Gray needs its own scratch; use the black/white buffers back to back (they're one allocation)
     EPD_3IN97_Show4Gray(src, bw);
     memset(bw, 0xFF, BW);
@@ -243,6 +297,7 @@ void show() {
         bw[Y * 100 + (X >> 3)] &= ~(0x80 >> (X & 7));
       }
     }
+    drawStatus();
     if (curPage == 2 && curSub == -1) {
       if (haveGlyphs && timeKnown()) { struct tm t; getLocalTime(&t); drawClock(t); lastClockMin = t.tm_hour * 60 + t.tm_min; }
     }
@@ -267,18 +322,30 @@ void refreshMusic() {
         if (((v->data[i >> 2] >> (6 - 2 * (i & 3))) & 3) < 2) { int X = flip ? 799 - x : x, Y = flip ? 479 - y : y; bw[Y * 100 + (X >> 3)] &= ~(0x80 >> (X & 7)); }
       }
     }
-    shownActive = active; shownKey = k;
-    if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialFull(bw, scratch);
+    bool newArt = active && songId != shownSong;
+    shownActive = active; shownKey = k; shownSong = active ? songId : "";
+    if (newArt || ++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); }   // a new cover: a full refresh, so the old one leaves no shadow
+    else EPD_3IN97_PartialFull(bw, scratch);
     return;
   }
   if (!active || !songPlaying || elapsed() / 1000 == shownBar) return;
   // just the bar moves: the whole screen is sent as a partial refresh, and only the pixels that
   // changed (the bar and its times) actually flip, so nothing else blinks
   memcpy(scratch, bw, BW);
-  drawBar();
+  drawBar(); drawStatus();
   uint32_t t0 = millis();
   EPD_3IN97_PartialFull(bw, scratch);
   lastRefreshMs = millis() - t0; barTickCount++;
+}
+
+void tickStatus() {
+  if (curPage == 2 && curSub == -1) return;              // the clock page ticks itself
+  if (curPage == 3 && curSub == -1 && shownActive) return; // so does the music page
+  View *v = findView(curPage, curSub); if (!v || v->grey || !haveGlyphs || !timeKnown()) return;
+  if ((int)(time(nullptr) / 60) == lastStatusMin && batPct == lastStatusPct) return;
+  memcpy(scratch, bw, BW);
+  drawStatus();
+  EPD_3IN97_PartialFull(bw, scratch);
 }
 
 // ================================================================ talking to Bernard
@@ -295,6 +362,7 @@ bool get(const String &path, HTTPClient &http) {
   http.addHeader("Authorization", "Bearer " + key);
   http.addHeader("X-Board-Firmware", String(FW_VERSION));
   http.addHeader("X-Board-Note", lastNote());
+  http.addHeader("X-Board-Battery", String(batPct) + (batCharging ? "+" : ""));
   return true;
 }
 bool readAll(HTTPClient &http, uint8_t *dst, size_t want) {
@@ -324,6 +392,7 @@ bool fetchGlyphs() {
   const char *chars = "0123456789:";
   for (int i = 0; i < 11; i++) { char k[2] = { chars[i], 0 }; loadGlyph(big[i], d["big"][k]); }
   loadGlyph(smallAM, d["small"]["AM"]); loadGlyph(smallPM, d["small"]["PM"]);
+  for (int i = 0; STATUS_CHARS[i]; i++) { char k[2] = { STATUS_CHARS[i], 0 }; if (!d["status"][k].isNull()) loadGlyph(statusG[i], d["status"][k]); }
   return haveGlyphs = true;
 }
 void loadFont(Font &f, JsonObject g) { for (int i = 0; i < 95; i++) { char k[2] = { (char)(32 + i), 0 }; loadGlyph(f.g[i], g[k]); } }
@@ -626,6 +695,7 @@ void setup() {
   // sound
   Wire.begin(I2C_SDA, I2C_SCL);
   pinMode(PA_CTRL, OUTPUT); digitalWrite(PA_CTRL, LOW);
+  pmuInit(); readBattery();
   codec = es8311_create(I2C_NUM_0, ES8311_ADDRRES_0);
   if (codec) {
     es8311_clock_config_t clk = { .mclk_inverted = false, .sclk_inverted = false, .mclk_from_mclk_pin = true, .mclk_frequency = RATE * 256, .sample_frequency = RATE };
@@ -680,7 +750,8 @@ void loop() {
   checkAlarm();
   if (millis() - lastPing > 5000 && WiFi.status() == WL_CONNECTED && !pending) ping();
   bool night = inNight();
-  if (!night && !pending) tickClock(false);
+  if (millis() - lastBatRead > 30000) readBattery();
+  if (!night && !pending) { tickClock(false); tickStatus(); }
   if (!night && !pending && curPage == 3 && curSub == -1) {
     if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 10000) pollPlaying();
     refreshMusic();

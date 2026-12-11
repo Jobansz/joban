@@ -415,7 +415,7 @@
   let MUSIC;
   const musicLayout = () => (MUSIC = LAND
     ? { art: [0, 0, 480], bar: { x: 504, y: 262, w: W - M - 504, h: 6, times: 288 }, song: 120, lh: 36, artistGap: 40, heartGap: 170, cx: 504 + (W - M - 504) / 2, max: W - M - 504 }
-    : { art: [0, 0, W], bar: { x: M, y: 500, w: W - 2 * M, h: 6, times: 526 }, song: 576, lh: 38, artistGap: 40, heartGap: 50, cx: W / 2, max: W - 2 * M });
+    : { art: [0, 30, W], bar: { x: M, y: 528, w: W - 2 * M, h: 6, times: 554 }, song: 600, lh: 36, artistGap: 38, heartGap: 48, cx: W / 2, max: W - 2 * M }); // a 30px strip on top for the time and battery
   const mmss = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   // the time bar: a thin track, the played part solid, times underneath
   function timeBar(ctx, progress, duration) {
@@ -592,6 +592,8 @@
     const out = LAND ? { box: [8, 20, 356, 132], x: M - 4, base: 140, gap: 8, big: {}, small: {} } : { box: [8, 24, 356, 110], x: M - 4, base: 120, gap: 10, big: {}, small: {} };
     for (const ch of "0123456789:") out.big[ch] = glyph(ch, `bold ${LAND ? 120 : 96}px ${SERIF}`);
     for (const ch of ["AM", "PM"]) out.small[ch] = glyph(ch, `bold ${LAND ? 30 : 26}px ${SERIF}`);
+    // the status line at the top of every page: time, battery
+    out.status = {}; for (const ch of "0123456789:% APMUSB+") out.status[ch] = glyph(ch, `bold 14px ${SANS}`);
     return out;
   }
   // the Spotify corner, for the board to fill in itself: its frame (label, art border, arrows, empty heart,
