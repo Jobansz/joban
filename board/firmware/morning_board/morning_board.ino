@@ -33,7 +33,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 7
+#define FW_VERSION 8
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -165,7 +165,6 @@ void tickClock(bool force) {
     for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
     EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
   }
-  EPD_3IN97_Sleep();
 }
 
 // ================================================================ the Music page
@@ -230,7 +229,7 @@ void show() {
   if (curPage == 3 && curSub == -1) {
     if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 8000) pollPlaying();
     shownActive = songActive() && haveKit; shownKey = songId + (songLiked ? "+" : "");
-    if (shownActive) { drawMusic(); EPD_3IN97_ShowBW(bw); partials = 0; EPD_3IN97_Sleep(); return; }
+    if (shownActive) { drawMusic(); EPD_3IN97_ShowBW(bw); partials = 0; return; }
   }
   View *v = findView(curPage, curSub);
   if (!v) { message("Waiting for the paper", "Bernard hasn't handed over", "today's pages yet.", "They'll appear here on their own."); return; }
@@ -255,7 +254,6 @@ void show() {
     EPD_3IN97_ShowBW(bw);
     partials = 0;
   }
-  EPD_3IN97_Sleep();
 }
 
 // the Music page while it's up: a new song or a like redraws the page without a flash;
@@ -276,7 +274,6 @@ void refreshMusic() {
     }
     shownActive = active; shownKey = k;
     if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialBW(bw, scratch, 0, 0, 800, 480);
-    EPD_3IN97_Sleep();
     return;
   }
   if (!active || !songPlaying || elapsed() / 1000 == shownBar) return;
@@ -284,13 +281,19 @@ void refreshMusic() {
   // changed (the bar and its times) actually flip, so nothing else blinks
   memcpy(scratch, bw, BW);
   drawBar();
+  uint32_t t0 = millis();
   EPD_3IN97_PartialBW(bw, scratch, 0, 0, 800, 480);
-  EPD_3IN97_Sleep();
+  lastRefreshMs = millis() - t0; barTickCount++;
 }
 
 // ================================================================ talking to Bernard
 String playingNote = "";
-String lastNote() { return "busy:" + String(EPD_busyTimeouts) + " playing:" + playingNote + " up:" + String(millis() / 60000) + "m"; }
+uint32_t barTickCount = 0, lastRefreshMs = 0, loops = 0;
+String lastNote() {
+  return "v" + String(FW_VERSION) + " pg:" + String(curPage) + "/" + String(curSub) + " busy:" + String(EPD_busyTimeouts) + " sp:" + playingNote +
+    " act:" + String(shownActive) + String(songPlaying) + " el:" + String(elapsed() / 1000) + "/" + String(durationMs / 1000) + " bar:" + String(barTickCount) +
+    " ms:" + String(lastRefreshMs) + " loops:" + String(loops) + " up:" + String(millis() / 60000) + "m";
+}
 NetworkClientSecure tls;
 bool get(const String &path, HTTPClient &http) {
   http.setTimeout(20000);
@@ -558,6 +561,7 @@ void ping() {
   pingHttp.setReuse(true); pingHttp.setTimeout(4000);
   if (!pingHttp.begin(pingTls, String(API) + "/board/ping")) return;
   pingHttp.addHeader("Authorization", "Bearer " + key);
+  pingHttp.addHeader("X-Board-Note", lastNote());
   if (pingHttp.GET() == 200) {
     JsonDocument d;
     if (!deserializeJson(d, pingHttp.getString()) && !d["chime"].isNull()) {
@@ -658,6 +662,7 @@ void setup() {
 }
 
 void loop() {
+  loops++;
   // the wheel: one step per click; a few quick clicks turn several pages, then it draws once
   // the wheel: turning acts at once; a press acts when let go, or after a second held down ("hold")
   int k = keyNow();
