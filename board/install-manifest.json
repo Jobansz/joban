@@ -1,1 +1,1 @@
-{"name":"Morning Paper board","version":"9","new_install_prompt_erase":true,"builds":[{"chipFamily":"ESP32-S3","parts":[{"path":"morning-board-full.bin","offset":0}]}]}
+{"name":"Morning Paper board","version":"10","new_install_prompt_erase":true,"builds":[{"chipFamily":"ESP32-S3","parts":[{"path":"morning-board-full.bin","offset":0}]}]}
