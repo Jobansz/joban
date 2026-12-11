@@ -4,7 +4,8 @@
 // preview, so the board shows exactly what the preview shows. The board only:
 //   - sets the clock on the "Right now" page itself (partial refresh, every 1/5/15 minutes),
 //   - draws the Music page itself from what Spotify is playing: album art, time bar, song
-//     (turn = skip, press = like, hold = back to the paper),
+//     (press = like, press twice = next song, hold = previous song; turning still changes page),
+//   - stands up (480 x 800) or lies down (800 x 480), as the Lounge says,
 //   - turns pages with the side wheel (turn = page, press = read in full / back),
 //   - rings the alarm through the speaker (press = snooze, turn = stop),
 //   - and updates itself over Wi-Fi when a new version is published on joban.me.
@@ -32,7 +33,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 4
+#define FW_VERSION 5
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
 
@@ -52,7 +53,8 @@ static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
 #define RATE 24000
 
 // ---------------------------------------------------------------- pages
-const int PW = 480, PH = 800;            // the page, standing up
+int PW = 480, PH = 800;                  // the page: standing up, or 800 x 480 lying down
+bool landscape = false;
 const size_t G2 = 96000, BW = 48000;     // bytes: a 4-grey page, a black/white page
 struct View { int page, sub; bool grey; String file, sha; uint8_t *data; };
 View views[24]; int nViews = 0;
@@ -70,7 +72,7 @@ int boxX, boxY, boxW, boxH, clockX, clockBase, clockGap;
 struct Font { Glyph g[95]; };
 Font songF, artistF; Glyph barG[11]; bool haveKit = false;
 uint8_t *frameBits = nullptr, *heartEmpty = nullptr, *heartFull = nullptr;
-int artX, artY, artS, songBase, songLH, songMax, artistGap, artistMax, heartDX, heartDY, barX, barY, barW, barH, barTimes;
+int songCx = 240, artX, artY, artS, songBase, songLH, songMax, artistGap, artistMax, heartDX, heartDY, barX, barY, barW, barH, barTimes;
 // what's playing
 String songId = "", songName = "", songArtist = "";
 bool songPlaying = false, songLiked = false, shownActive = false; String shownKey = "";
@@ -91,7 +93,7 @@ es8311_handle_t codec = nullptr;
 // ================================================================ drawing on a page
 // standing-up (x, y) -> the panel's (X, Y), as render-board.mjs packs them
 static inline void mapXY(int x, int y, int &X, int &Y) {
-  X = y; Y = 479 - x;
+  if (landscape) { X = x; Y = y; } else { X = y; Y = 479 - x; }
   if (flip) { X = 799 - X; Y = 479 - Y; }
 }
 static inline void bwSet(int x, int y, bool black) {
@@ -173,7 +175,7 @@ void blit(const uint8_t *bits, int x0, int y0, int w, int h) {       // black pi
 }
 float textWidth(Glyph *g, const String &t) { float w = 0; for (char c : t) if (c >= 32 && c < 127) w += g[c - 32].adv; return w; }
 void drawText(Glyph *g, const String &t, float x, int base) { for (char c : t) { if (c < 32 || c > 126) continue; drawGlyph(g[c - 32], (int)lroundf(x), base); x += g[c - 32].adv; } }
-void centred(Glyph *g, const String &t, int base) { drawText(g, t, (PW - textWidth(g, t)) / 2, base); }
+void centred(Glyph *g, const String &t, int base) { drawText(g, t, songCx - textWidth(g, t) / 2, base); }
 // up to n lines, words kept whole, the last one cut short with "..." if it has to be
 int wrapLines(Glyph *g, const String &text, int max, int n, String *out) {
   int count = 0; String line = "", rest = text; rest.trim();
@@ -215,7 +217,7 @@ void drawMusic() {
   for (int i = 0; i < n; i++) centred(songF.g, lines[i], songBase + i * songLH);
   int ab = songBase + max(0, n - 1) * songLH + artistGap;
   String art1[1]; if (wrapLines(artistF.g, songArtist, artistMax, 1, art1)) centred(artistF.g, art1[0], ab);
-  blit(songLiked ? heartFull : heartEmpty, PW / 2 + heartDX, ab + heartDY, 48, 30);
+  blit(songLiked ? heartFull : heartEmpty, songCx + heartDX, ab + heartDY, 48, 30);
 }
 
 // ================================================================ showing a page
@@ -332,12 +334,12 @@ bool fetchKit() {
   HTTPClient http; if (!get("/board/kit", http)) return false;
   if (http.GET() != 200) { http.end(); return false; }
   JsonDocument d; DeserializationError e = deserializeJson(d, http.getString()); http.end();
-  if (e || (int)(d["frame"]["h"] | 0) != PH) return false;   // an old kit (the corner version): wait for the new one
+  if (e || (int)(d["frame"]["h"] | 0) != PH || (int)(d["frame"]["w"] | 0) != PW) return false;   // a kit for the other way up: wait for the new one
   size_t n;
   if (frameBits) free(frameBits); frameBits = b64(d["frame"]["bits"] | "", n);
   if (heartEmpty) free(heartEmpty); heartEmpty = b64(d["heart"]["empty"]["bits"] | "", n);
   if (heartFull) free(heartFull); heartFull = b64(d["heart"]["full"]["bits"] | "", n);
-  heartDX = d["heart"]["dx"]; heartDY = d["heart"]["dy"];
+  heartDX = d["heart"]["dx"]; heartDY = d["heart"]["dy"]; songCx = d["cx"] | PW / 2;
   artX = d["art"][0]; artY = d["art"][1]; artS = d["art"][2];
   barX = d["bar"]["x"]; barY = d["bar"]["y"]; barW = d["bar"]["w"]; barH = d["bar"]["h"]; barTimes = d["bar"]["times"];
   const char *digits = "0123456789:";
@@ -443,6 +445,8 @@ bool poll() {
   if (ed.isNull()) return true;
   String id = ed["id"] | "";
   if (id == editionId && newFlip == flip) return true;
+  bool land = !strcmp(ed["orientation"] | "portrait", "landscape");
+  if (land != landscape) { landscape = land; PW = land ? 800 : 480; PH = land ? 480 : 800; haveKit = false; haveGlyphs = false; }
   if (!haveGlyphs || id != editionId) { fetchGlyphs(); fetchKit(); }
   // download the pages that changed, into fresh buffers, then swap them in
   View next[24]; int n = 0;
@@ -544,6 +548,7 @@ void preview(int id, int vol) {
   previewing = true; ringStart = millis(); ringing = true; previewUntil = millis() + 5000;
 }
 // every few seconds: has the Lounge asked for anything right now?
+uint32_t lastInput = 0, lastPoll = 0, lastKeyAt = 0, firstPressAt = 0; int held = 0; bool pending = false, holdFired = false;
 NetworkClientSecure pingTls; HTTPClient pingHttp; uint32_t lastPing = 0;
 void ping() {
   lastPing = millis();
@@ -556,6 +561,7 @@ void ping() {
       const char *sn = d["chime"]["sound"] | "bells";
       preview(!strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0, d["chime"]["volume"] | 6);
     }
+    if (d["update"] | false) lastPoll = 0;           // "update now" from the Lounge: check straight away
   }
   pingHttp.end();
 }
@@ -571,30 +577,26 @@ void checkAlarm() {
 
 // ================================================================ the wheel
 int keyNow() { return !digitalRead(KEY_UP) ? 1 : !digitalRead(KEY_DOWN) ? 2 : !digitalRead(KEY_PRESS) ? 3 : 0; }
-uint32_t lastInput = 0, lastPoll = 0, lastKeyAt = 0; int held = 0; bool pending = false, holdFired = false;
 void onKey(int k);
-// 1 up, 2 down, 3 press, 4 hold
+// 1 up, 2 down, 3 press, 4 hold, 5 press twice
+bool musicOn() { return curPage == 3 && curSub == -1 && shownActive; }
 void act(int k) {
-  bool was = ringing || snoozeUntil;
-  bool corner = curPage == 3 && curSub == -1 && shownActive && !was;
-  if (k == 4) {
-    if (was) { onKey(3); return; }
-    lastInput = millis();
-    if (curPage == 3) { curPage = 0; curSub = -1; pending = true; return; }   // hold: back to the paper
-    k = 3;
-  }
+  bool was = ringing || snoozeUntil || previewing;
+  if (was) { onKey(k >= 3 ? 3 : k); return; }
+  if (!musicOn() && k >= 4) k = 3;                 // elsewhere, hold or press twice = a press
+  bool quiet = musicOn() && k >= 3;                // these redraw the music page themselves
   onKey(k);
-  if (!was && !corner) pending = true;
+  if (!quiet) pending = true;
 }
 void onKey(int k) {
   lastInput = millis();
   if (previewing) { stopRinging(); return; }
   if (ringing) { if (k == 3) { stopRinging(); snoozeUntil = millis() + snoozeMin * 60000UL; } else stopRinging(); return; }
   if (snoozeUntil && k != 3) { snoozeUntil = 0; return; }   // turning during a snooze switches the alarm off for today
-  // music on: turn skips, press likes (each redraws without a flash)
-  if (curPage == 3 && curSub == -1 && shownActive) {
+  // music on: press likes, press twice skips ahead, hold goes back a song (turning still changes page)
+  if (curPage == 3 && curSub == -1 && shownActive && k >= 3) {
     if (k == 3) { songLiked = !songLiked; refreshMusic(); post("/board/like?id=" + songId + "&on=" + (songLiked ? "1" : "0")); }
-    else { post(String("/board/skip?dir=") + (k == 2 ? "next" : "previous")); delay(700); pollPlaying(); refreshMusic(); }
+    else { post(String("/board/skip?dir=") + (k == 5 ? "next" : "previous")); delay(700); pollPlaying(); refreshMusic(); }
     return;
   }
   int n = detailCount(curPage);
@@ -660,8 +662,17 @@ void loop() {
     held = k; lastKeyAt = millis(); holdFired = false;
     if (k != 3) act(k);
   }
-  if (held == 3 && k == 3 && !holdFired && millis() - lastKeyAt > 900) { holdFired = true; act(4); }
-  if (!k && held) { if (held == 3 && !holdFired) act(3); held = 0; }
+  if (held == 3 && k == 3 && !holdFired && millis() - lastKeyAt > 900) { holdFired = true; firstPressAt = 0; act(4); }
+  if (!k && held) {
+    if (held == 3 && !holdFired) {
+      // on the music page a press waits a moment, in case a second one is coming
+      if (!musicOn() || ringing || previewing) act(3);
+      else if (firstPressAt && millis() - firstPressAt < 450) { firstPressAt = 0; act(5); }
+      else firstPressAt = millis();
+    }
+    held = 0;
+  }
+  if (firstPressAt && !held && millis() - firstPressAt > 450) { firstPressAt = 0; act(3); }
   if (pending && millis() - lastKeyAt > 350) { pending = false; show(); }
 
   checkAlarm();

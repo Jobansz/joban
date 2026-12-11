@@ -94,6 +94,9 @@
   .eink-board { position: relative; width: min(100%, 400px); padding: 5% 5% 6%; border-radius: 14px; background: linear-gradient(160deg, #26262a, #121214);
     box-shadow: 0 30px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 0 1px rgba(255,255,255,.04); }
   .eink-glass { background: #e9e7df; padding: 1.2%; border-radius: 2px; box-shadow: inset 0 0 0 1px #0a0a0a; }
+  .eink-board.land { width: min(100%, 640px); }
+  .eink-board.land .eink-dial { left: auto; right: -10px; bottom: 50%; width: 20px; height: 54px; margin: 0 0 -27px; background: repeating-linear-gradient(0deg, #5a5a5e 0 2px, #2a2a2e 2px 4px); }
+  .eink-board.land .eink-glass canvas { aspect-ratio: 800 / 480; }
   .eink-glass canvas { display: block; width: 100%; height: auto; aspect-ratio: 480 / 800; 
     filter: sepia(.06) contrast(.96); mix-blend-mode: multiply; }
   .eink-dial { position: absolute; bottom: -10px; left: 50%; width: 54px; height: 20px; margin-left: -27px; border: 0; border-radius: 6px; cursor: pointer;
@@ -860,10 +863,12 @@
           <div class="field"><label>Wakes up on</label><div class="seg small" id="psStart"><button type="button" data-v="0">The paper</button><button type="button" data-v="1">Today's work</button><button type="button" data-v="2">Right now</button><button type="button" data-v="3">Music</button></div></div>
           <div class="row-sw" style="margin-top:22px"><span>Night mode <small>screen freezes, no chime</small></span><label class="sw"><input type="checkbox" id="psNightOn"><span></span></label></div>
           <div class="two"><div class="field"><label for="psNightFrom">From</label><input type="time" id="psNightFrom"></div><div class="field"><label for="psNightTo">Until</label><input type="time" id="psNightTo"></div></div>
+          <div class="field"><label>The board</label><div class="seg small" id="psOrient"><button type="button" data-v="portrait">Standing up</button><button type="button" data-v="landscape">Lying down</button></div></div>
           <div class="row-sw"><span>Upside down <small>if the wheel ended up on the other side</small></span><label class="sw"><input type="checkbox" id="psFlip"><span></span></label></div>
           <div class="pairbox">
             <span class="eyebrow" style="display:block;margin-top:22px">The board</span>
             <p class="hint" id="boardStatus">Checking…</p>
+            <button type="button" class="btn-brass" id="boardUpdate" style="margin:4px 0 10px">Update the board now</button>
             <form class="add-row" id="boardPair"><input inputmode="numeric" maxlength="7" placeholder="Code on the board's screen" aria-label="Pairing code"><button class="btn-brass">Pair</button></form>
             <p class="hint">New board? <a href="board/" style="color:var(--brass)">Install it from a computer</a>, then type the code it shows.</p>
             <p class="hint" id="spotifyStatus"></p>
@@ -1009,7 +1014,7 @@
   <button class="btn-brass" id="save">Save</button>
 </div>
 
-<script src="eink.js?v=11"></script>
+<script src="eink.js?v=12"></script>
 <script src="pit-bar.js"></script>
 <script>
 const API = "https://lounge.jobanxy.workers.dev";
@@ -1085,8 +1090,9 @@ let einkSub = null; // inside a full version (pressed), which one
 let einkPage = 0, einkActual = false, dailyPreview = null, artSeed = Math.floor(Date.now() / 86400000);
 function renderEdition(flash) {
   const ed = edition || {};
-  $("clipDate").textContent = ed.date ? `${ed.date} edition · printed ${ed.updated || ""} · 480 × 800 e-ink, standing up. Weather, work, the daily corner and now playing show SAMPLE content until they're wired up` : "No edition yet";
-  window.einkEd = { ...ed, ...(dailyPreview ? { daily: dailyPreview } : {}), alarm: settings?.alarm || ed.alarm, chime: settings?.chime || ed.chime, snooze_minutes: settings?.snooze_minutes || ed.snooze_minutes };
+  $("clipDate").textContent = ed.date ? `${ed.date} edition · printed ${ed.updated || ""} · ${settings?.board?.orientation === "landscape" ? "800 × 480 e-ink, lying down" : "480 × 800 e-ink, standing up"}` : "No edition yet";
+  window.einkEd = { ...ed, ...(dailyPreview ? { daily: dailyPreview } : {}), orientation: settings?.board?.orientation || "portrait", alarm: settings?.alarm || ed.alarm, chime: settings?.chime || ed.chime, snooze_minutes: settings?.snooze_minutes || ed.snooze_minutes };
+  $("einkBoard").classList.toggle("land", window.einkEd.orientation === "landscape");
   Eink.refresh($("einkCanvas"), window.einkEd, einkPage, flash, einkSub);
   $("einkPage").textContent = Eink.PAGES[einkPage] + (einkSub != null ? " · full" : "");
   $("edTodos").innerHTML = "";
@@ -1120,7 +1126,8 @@ $("einkSize").addEventListener("click", () => {
   einkActual = !einkActual; $("einkSize").classList.toggle("on", einkActual);
   // standing up, the panel's active area is 51.84 mm wide; CSS pixels per real inch differ by device (iPad ~132, iPhone ~153, computer ~96)
   const ppi = /iPad|Macintosh/.test(navigator.userAgent) && "ontouchend" in document ? 132 : /iPhone/.test(navigator.userAgent) ? 153 : 96;
-  $("einkBoard").style.width = einkActual ? Math.round((51.84 / 25.4) * ppi / 0.9) + "px" : "";
+  const land = settings?.board?.orientation === "landscape"; // lying down, the active area is 86.4 mm wide
+  $("einkBoard").style.width = einkActual ? Math.round(((land ? 86.4 : 51.84) / 25.4) * ppi / 0.9) + "px" : "";
 });
 // after Bernard sends for a fresh edition, watch for it and refresh the screen when it lands
 async function waitForPaper() {
@@ -1433,6 +1440,13 @@ async function boardStatus() {
     }
   } catch (e) { $("boardStatus").textContent = e.message; }
 }
+document.addEventListener("click", async (e) => {
+  if (e.target.id !== "boardUpdate") return;
+  const b = e.target; b.disabled = true; b.textContent = "Telling the board…";
+  try { await api("/paper/board/update", { method: "POST" }); b.textContent = "Sent. It checks in within a few seconds."; }
+  catch (err) { b.textContent = err.message; }
+  setTimeout(() => { b.disabled = false; b.textContent = "Update the board now"; }, 6000);
+});
 document.addEventListener("submit", async (e) => {
   if (e.target.id !== "boardPair") return;
   e.preventDefault();
@@ -1534,6 +1548,7 @@ function renderPaperSettings() {
   $("psDevice").value = st.spotify.device; $("psDevice").oninput = () => { st.spotify.device = $("psDevice").value; dirty(); };
   seg("psClock", st.board.clock_minutes, (v) => (st.board.clock_minutes = Number(v)));
   seg("psStart", st.board.start_page, (v) => (st.board.start_page = Number(v)));
+  seg("psOrient", st.board.orientation || "portrait", (v) => { st.board.orientation = v; renderEdition(); });
   $("psFlip").checked = !!st.board.flip; $("psFlip").onchange = () => { st.board.flip = $("psFlip").checked; dirty(); };
   $("psNightOn").checked = st.board.night_on; $("psNightOn").onchange = () => { st.board.night_on = $("psNightOn").checked; dirty(); };
   $("psNightFrom").value = st.board.night_from; $("psNightFrom").onchange = () => { st.board.night_from = $("psNightFrom").value || "23:30"; dirty(); };

@@ -4,7 +4,9 @@
 // Pages turn with the dial: The paper, Today's work, Right now.
 // Parts not wired up yet (weather, shifts, daily corner, now playing) use sample content, marked SAMPLE.
 (function () {
-  const W = 480, H = 800, M = 22;
+  let W = 480, H = 800, LAND = false; const M = 22;
+  // the board stands up (480 x 800) or lies down (800 x 480); every page has a layout for each
+  function orient(o) { LAND = o === "landscape"; W = LAND ? 800 : 480; H = LAND ? 480 : 800; }
   // Literata was drawn for e-readers; Atkinson Hyperlegible for legibility at small sizes.
   const SERIF = 'Literata, Georgia, serif', SANS = '"Atkinson Hyperlegible", Arial, sans-serif';
   const PAGES = ["The paper", "Today's work", "Right now", "Music"];
@@ -42,8 +44,9 @@
   }
   function para(ctx, text, x, y, maxW, maxLines, lh) { for (const l of wrap(ctx, text, maxW, maxLines)) { ctx.fillText(l, x, y); y += lh; } return y; }
   const ascii = (s) => String(s || "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
-  const rule = (ctx, y, h = 1) => ctx.fillRect(M, y, W - 2 * M, h);
-  const label = (ctx, t, y) => { ctx.font = `bold 14px ${SANS}`; ctx.fillText(t, M, y); };
+  const rule = (ctx, y, h = 1, x0 = M, x1 = W - M) => ctx.fillRect(x0, y, x1 - x0, h);
+  const vrule = (ctx, x, y0, y1) => ctx.fillRect(x, y0, 1, y1 - y0);
+  const label = (ctx, t, y, x = M) => { ctx.font = `bold 14px ${SANS}`; ctx.fillText(t, x, y); };
   const sample = (ctx, x, y) => { if (BOARD) return; ctx.font = `bold 10px ${SANS}`; ctx.lineWidth = 1; const w = ctx.measureText("SAMPLE").width + 8; ctx.strokeRect(x - w, y - 10, w, 13); ctx.fillText("SAMPLE", x - w + 4, y); };
   let BOARD = false; // drawing for the real panel: the board adds the clock itself and has no sample stand-ins
   function statusIcons(ctx, y) { // wifi + battery, top right
@@ -54,14 +57,21 @@
     ctx.fillRect(x - 45.5, y - 0.5, 3, 3);
   }
   function footer(ctx, page, sub, count) {
-    rule(ctx, H - 40);
-    ctx.font = `14px ${SANS}`;
-    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 3 ? (ed0.playing || !BOARD ? "Turn: skip  -  Press: like  -  Hold: paper" : "Turn: page") : page === 2 ? "Turn: page" : "Turn: page  -  Press: read in full", M, H - 16);
-    const n = sub != null ? count : PAGES.length, cur = sub != null ? sub : page;
+    const music = page === 3 && (ed0.playing || !BOARD), beside = LAND && music && sub == null; // beside the album
+    const x0 = beside ? 504 : M, y = H - (LAND ? 36 : 40);
+    rule(ctx, y, 1, x0);
+    let t = sub != null ? "Turn: next  -  Press: back" : music ? "Turn: page  -  Press: like  -  Twice: skip  -  Hold: back" : page >= 2 ? "Turn: page" : "Turn: page  -  Press: read in full";
+    if (beside) t = "Press: like  -  Twice: skip  -  Hold: back";
+    let z = 14; ctx.font = `${z}px ${SANS}`;
+    const room = W - M - x0 - (beside ? 0 : 90);
+    while (ctx.measureText(t).width > room && z > 11) ctx.font = `${--z}px ${SANS}`;
+    ctx.fillText(t, x0, H - (LAND ? 13 : 16));
+    if (beside) return; // no room for the dots beside the album
+    const n = sub != null ? count : PAGES.length, cur = sub != null ? sub : page, dy = LAND ? 4 : 0;
     for (let i = 0; i < n; i++) {
       const x = W - M - (n - 1 - i) * 18 - 5;
-      if (sub != null) { ctx.lineWidth = 1.5; i === cur ? ctx.fillRect(x - 5, H - 26, 10, 10) : ctx.strokeRect(x - 4.5, H - 25.5, 9, 9); continue; } // squares inside a full view
-      ctx.beginPath(); ctx.arc(x, H - 21, 5, 0, Math.PI * 2);
+      if (sub != null) { ctx.lineWidth = 1.5; i === cur ? ctx.fillRect(x - 5, H - 26 + dy, 10, 10) : ctx.strokeRect(x - 4.5, H - 25.5 + dy, 9, 9); continue; } // squares inside a full view
+      ctx.beginPath(); ctx.arc(x, H - 21 + dy, 5, 0, Math.PI * 2);
       if (i === cur) ctx.fill(); else { ctx.lineWidth = 1.5; ctx.stroke(); }
     }
   }
@@ -92,7 +102,7 @@
         (ctx) => {
           head(ctx, ascii(d.title), ascii(d.kind));
           if (d.art) { // the whole painting, uncropped, as big as the page allows
-            const img = artCache.get(d.art), maxW = W - 2 * M, maxH = 520;
+            const img = artCache.get(d.art), maxW = W - 2 * M, maxH = Math.min(520, H - 190);
             let w = maxW, h = img ? maxW * img.height / img.width : maxW * 0.7;
             if (h > maxH) { h = maxH; w = img ? h * img.width / img.height : maxW; }
             const x = (W - w) / 2;
@@ -287,8 +297,125 @@
     }
   }
 
+  // ---- lying down: the same four pages, laid out for 800 x 480 ----
+  function comingUp(ed, n) {
+    const items = [];
+    if (ed.shift) items.push(["Work", `${ascii(ed.shift.where)}, ${ascii(ed.shift.time)}`]);
+    if (ed.shift_tomorrow) items.push(["Tmrw", `${ascii(ed.shift_tomorrow.where)}, ${ascii(ed.shift_tomorrow.time)}`]);
+    for (const d of (ed.due || []).slice(0, n - items.length)) {
+      const m = String(d.when || "").match(/^(\w{3}),?\s+\w+\s+(\d{1,2})/);
+      items.push([m ? `${m[1]} ${m[2]}` : "", (d.course ? d.course + ": " : "") + ascii(d.title)]);
+    }
+    return items;
+  }
+  function paperL(ctx, ed) {
+    ctx.font = `bold 38px ${SERIF}`; ctx.fillText(ed.edition === "evening" ? "Evening Paper" : "The Paper", M, 52);
+    ctx.font = `bold 13px ${SANS}`; ctx.textAlign = "right";
+    ctx.fillText(ascii((ed.date || "").toUpperCase()) + (ed.updated ? "   -   PRINTED " + ascii(ed.updated).toUpperCase() : ""), W - M, 50); ctx.textAlign = "left";
+    rule(ctx, 64, 3); rule(ctx, 70);
+    const col = 470;
+    ctx.font = `bold 26px ${SERIF}`; let y = para(ctx, ascii(ed.headline || "No edition yet"), M, 106, col, 2, 30);
+    ctx.font = `18px ${SERIF}`; para(ctx, ascii(ed.summary), M, y + 14, col, Math.floor((H - 60 - y - 14) / 25), 25);
+    vrule(ctx, 514, 84, H - 48);
+    const x = 532, w = W - M - x;
+    const known = "shift" in ed, sh = known ? ed.shift : SAMPLE.shift;
+    label(ctx, ed.edition === "evening" ? "WORK TOMORROW" : "WORK TODAY", 100, x); if (!known) sample(ctx, W - M, 99);
+    if (sh) { ctx.font = `bold 19px ${SERIF}`; ctx.fillText(ascii(sh.where), x, 128); ctx.font = `16px ${SANS}`; ctx.fillText(ascii(sh.time), x, 150); }
+    else { ctx.font = `italic 19px ${SERIF}`; ctx.fillText("No shift. The day is yours.", x, 128); }
+    const top = sh ? 172 : 150;
+    rule(ctx, top, 2, x);
+    const d = ed.daily || SAMPLE.daily;
+    label(ctx, ascii(d.kind), top + 26, x); if (!ed.daily || d.sample) sample(ctx, W - M, top + 25);
+    if (d.art) {
+      const h = Math.round(w * 110 / 436);
+      pics.push({ box: [x, top + 38, w, h], img: artCache.get(d.art) });
+      ctx.lineWidth = 1; ctx.strokeRect(x - 0.5, top + 37.5, w + 1, h + 1);
+      ctx.font = `bold italic 17px ${SERIF}`; let yy = para(ctx, ascii(d.title), x, top + 62 + h, w, 2, 22);
+      ctx.font = `14px ${SANS}`; para(ctx, ascii(d.text), x, yy, w, 2, 18);
+      return;
+    }
+    ctx.font = `bold italic 30px ${SERIF}`; ctx.fillText(ascii(d.title), x, top + 66);
+    ctx.font = `italic 17px ${SERIF}`; const yy = para(ctx, ascii(d.text), x, top + 96, w, d.prev_answer ? 4 : 6, 23);
+    if (d.prev_answer) { ctx.font = `bold 13px ${SANS}`; para(ctx, "Yesterday's riddle: " + ascii(d.prev_answer), x, yy + 6, w, 2, 17); }
+  }
+  function workL(ctx, ed) {
+    ctx.font = `bold 34px ${SERIF}`; ctx.fillText("Today's work", M, 50);
+    rule(ctx, 64, 3); rule(ctx, 70);
+    if (ed.light) {
+      ctx.font = `bold italic 40px ${SERIF}`; ctx.fillText("Day off.", M, 170);
+      ctx.font = `italic 21px ${SERIF}`; para(ctx, "No emails, no deadlines, no list. Everything will still be here tomorrow.", M, 220, W - 2 * M, 3, 30);
+      return;
+    }
+    const cw = 236, xs = [M, 282, 542], bottom = H - 56;
+    ["IMPORTANT", "DUE THIS WEEK", "TO DO"].forEach((t, i) => { label(ctx, t, 98, xs[i]); if (i) vrule(ctx, xs[i] - 14, 84, H - 48); });
+    let y = 126;
+    const mails = (ed.emails || []);
+    if (!mails.length) { ctx.font = `italic 17px ${SERIF}`; ctx.fillText("Nothing waiting on you.", xs[0], y); }
+    for (const e of mails) {
+      if (y > bottom - 30) break;
+      ctx.font = `bold 17px ${SERIF}`; y = para(ctx, ascii(e.subject), xs[0], y, cw, 2, 20);
+      ctx.font = `14px ${SANS}`; y = para(ctx, ascii(e.from) + (e.why ? " - " + ascii(e.why) : ""), xs[0], y, cw, 2, 18) + 16;
+    }
+    y = 126;
+    const due = ed.due || [];
+    if (!due.length) { ctx.font = `italic 17px ${SERIF}`; ctx.fillText("Nothing due. Enjoy it.", xs[1], y); }
+    for (const d of due) {
+      if (y > bottom - 30) break;
+      ctx.font = `bold 13px ${SANS}`; ctx.fillText(wrap(ctx, ascii(d.when).toUpperCase(), cw, 1)[0] || "", xs[1], y);
+      ctx.font = `16px ${SERIF}`; y = para(ctx, (d.course ? ascii(d.course) + ": " : "") + ascii(d.title), xs[1], y + 19, cw, 2, 19) + 12;
+    }
+    y = 126;
+    const dueWords = (ed.due || []).map((d) => String(d.title).toLowerCase().split(/\W+/).filter((w) => w.length > 4));
+    const todos = (ed.todos || []).filter((t) => !dueWords.some((ws) => ws.filter((w) => t.toLowerCase().includes(w)).length >= 2));
+    if (!todos.length) { ctx.font = `italic 17px ${SERIF}`; ctx.fillText("Nothing else on the list.", xs[2], y); }
+    for (const t of todos) {
+      if (y > bottom - 20) break;
+      ctx.lineWidth = 2; ctx.strokeRect(xs[2], y - 13, 14, 14);
+      ctx.font = `15px ${SANS}`; y = para(ctx, ascii(t), xs[2] + 24, y, cw - 24, 2, 18) + 14;
+    }
+  }
+  function nowL(ctx, ed) {
+    const t = new Date();
+    if (!BOARD) {
+      ctx.font = `bold 120px ${SERIF}`; const tw = ctx.measureText(hm(t)).width; ctx.fillText(hm(t), M - 4, 140);
+      ctx.font = `bold 30px ${SERIF}`; ctx.fillText(t.getHours() < 12 ? "AM" : "PM", M + tw + 4, 140);
+    }
+    const al = nextAlarm(ed);
+    ctx.font = `bold 13px ${SANS}`; ctx.fillText("ALARM", M, 182);
+    ctx.font = `bold 22px ${SANS}`; ctx.fillText(al ? hm(al) + (al.getHours() < 12 ? " AM" : " PM") : "OFF", M + 60, 184);
+    ctx.font = `14px ${SANS}`; ctx.fillText(t.toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }).toUpperCase(), M + 180, 183);
+    vrule(ctx, 372, 30, 222);
+    const x = 392, w = ed.weather?.hourly ? strip(ed.weather) : SAMPLE.weather;
+    label(ctx, "WEATHER  -  " + ascii((ed.weather?.place || "Prince George").split(",")[0]).toUpperCase(), 48, x); if (!ed.weather) sample(ctx, W - M, 47);
+    const hrs = (w.hours || []).slice(0, 6), cw = (W - M - x) / Math.max(1, hrs.length);
+    ctx.textAlign = "center";
+    hrs.forEach((h, i) => {
+      const cx = x + cw * i + cw / 2;
+      ctx.font = `bold 15px ${SANS}`; ctx.fillText(h.t, cx, 76);
+      icon(ctx, h.icon, cx, 102);
+      if (h.pop) { ctx.font = `bold 12px ${SANS}`; ctx.fillText(h.pop + "%", cx, 134); }
+      ctx.font = h.temp == null ? `bold 14px ${SANS}` : `bold 21px ${SERIF}`;
+      ctx.fillText(h.temp == null ? "Sunrise" : `${h.temp}°`, cx, 158);
+    });
+    ctx.textAlign = "left";
+    ctx.font = `italic 17px ${SERIF}`; para(ctx, ascii(w.dress), x, 188, W - M - x, 2, 22);
+    rule(ctx, 230, 2);
+    label(ctx, "COMING UP", 256);
+    const items = comingUp(ed, 6);
+    if (!items.length) { ctx.font = `italic 19px ${SERIF}`; ctx.fillText("A clear road ahead.", M, 290); return; }
+    items.forEach(([when, what], i) => {
+      const xx = M + (i % 2) * 388, yy = 290 + (i >> 1) * 44;
+      ctx.font = `bold 15px ${SANS}`; ctx.fillText(when, xx, yy);
+      ctx.font = `15px ${SANS}`; ctx.fillText(wrap(ctx, what, 310, 1)[0] || "", xx + 62, yy);
+    });
+  }
+
   // ---- page 4: music. The album takes the whole top of the page; turn = skip, press = like, hold = back to the paper ----
-  const MUSIC = { art: [0, 0, W], bar: { x: M, y: 500, w: W - 2 * M, h: 6, times: 526 }, song: 576, lh: 38, artistGap: 40, heartGap: 50 }; // artist and heart follow the title's last line
+  // where things go on the Music page; artist and heart follow the title's last line
+  let MUSIC;
+  const musicLayout = () => (MUSIC = LAND
+    ? { art: [0, 0, 480], bar: { x: 504, y: 262, w: W - M - 504, h: 6, times: 288 }, song: 120, lh: 36, artistGap: 40, heartGap: 170, cx: 504 + (W - M - 504) / 2, max: W - M - 504 }
+    : { art: [0, 0, W], bar: { x: M, y: 500, w: W - 2 * M, h: 6, times: 526 }, song: 576, lh: 38, artistGap: 40, heartGap: 50, cx: W / 2, max: W - 2 * M });
   const mmss = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   // the time bar: a thin track, the played part solid, times underneath
   function timeBar(ctx, progress, duration) {
@@ -299,27 +426,27 @@
     ctx.textAlign = "right"; ctx.fillText(mmss(duration), b.x + b.w, b.times); ctx.textAlign = "left";
   }
   function music(ctx, ed) {
+    musicLayout();
     const p = ed.playing || (BOARD ? null : SAMPLE.playing);
     if (!p) {
       ctx.textAlign = "center";
-      ctx.font = `bold italic 34px ${SERIF}`; ctx.fillText("Nothing playing.", W / 2, 360);
-      ctx.font = `17px ${SANS}`; ctx.fillText("Put something on in Spotify and it shows up here.", W / 2, 400);
+      ctx.font = `bold italic 34px ${SERIF}`; ctx.fillText("Nothing playing.", W / 2, H * 0.45);
+      ctx.font = `17px ${SANS}`; ctx.fillText("Put something on in Spotify and it shows up here.", W / 2, H * 0.45 + 40);
       ctx.textAlign = "left";
       return;
     }
     const [ax, ay, S] = MUSIC.art;
     pics.push({ box: [ax, ay, S, S], img: p.art ? artCache.get(p.art) : null });
     if (!BOARD || p.song) timeBar(ctx, p.progress ?? 83000, p.duration ?? 245000);
-    else { ctx.fillStyle = "#fff"; ctx.fillRect(0, S, W, MUSIC.bar.times - S + 6); ctx.fillStyle = "#000"; }
     if (!ed.playing) sample(ctx, W - M, MUSIC.bar.times + 16);
     ctx.textAlign = "center";
     ctx.font = `bold 30px ${SERIF}`;
-    const lines = wrap(ctx, ascii(p.song), W - 2 * M, 2);
-    lines.forEach((l, i) => ctx.fillText(l, W / 2, MUSIC.song + i * MUSIC.lh));
+    const lines = wrap(ctx, ascii(p.song), MUSIC.max, 2);
+    lines.forEach((l, i) => ctx.fillText(l, MUSIC.cx, MUSIC.song + i * MUSIC.lh));
     const ay2 = MUSIC.song + Math.max(0, lines.length - 1) * MUSIC.lh + MUSIC.artistGap;
-    ctx.font = `20px ${SANS}`; ctx.fillText(wrap(ctx, ascii(p.artist), W - 2 * M, 1)[0] || "", W / 2, ay2);
+    ctx.font = `20px ${SANS}`; ctx.fillText(wrap(ctx, ascii(p.artist), MUSIC.max, 1)[0] || "", MUSIC.cx, ay2);
     ctx.textAlign = "left";
-    if (!BOARD || p.song) heart(ctx, W / 2, ay2 + MUSIC.heartGap, p.liked);
+    if (!BOARD || p.song) heart(ctx, MUSIC.cx, ay2 + MUSIC.heartGap, p.liked);
   }
   // the hour-by-hour strip from the paper's forecast: now, then every 2 hours, with sunrise slotted in
   function strip(wx) {
@@ -400,7 +527,7 @@
   // draw a page, then make it look like the panel: pure black/white text, 4-grey dithered pictures
   let ed0 = {};
   function draw(canvas, ed, page, sub) {
-    BOARD = !!(ed && ed.board_render); ed0 = ed || {};
+    BOARD = !!(ed && ed.board_render); ed0 = ed || {}; orient(ed0.orientation);
     const ctx = canvas.getContext("2d");
     canvas.width = W; canvas.height = H;
     ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; ctx.textBaseline = "alphabetic";
@@ -408,7 +535,7 @@
     pics = [];
     const views = DETAILS[page] ? DETAILS[page](ed) : null;
     if (sub != null && views) { sub = Math.min(sub, views.length - 1); views[sub](ctx); footer(ctx, page, sub, views.length); }
-    else { [paper, work, now, music][page](ctx, ed); footer(ctx, page); }
+    else { (LAND ? [paperL, workL, nowL, music] : [paper, work, now, music])[page](ctx, ed); footer(ctx, page); }
     for (const { box: [x, y, w, h], img, contain } of pics) {
       if (!img) { sampleArt(ctx, [x, y, w, h]); continue; }
       if (contain) { ctx.drawImage(img, x, y, w, h); continue; } // the whole picture
@@ -460,19 +587,19 @@
     prediction: { kind: "TODAY'S PREDICTION", title: "Fortune favours", text: "Ethics gets finished before lunch. Someone at work asks to swap a shift. You say yes to the second coffee." },
   };
   // the clock's letters, drawn once in the paper's own font, so the board can set the time itself
-  function clockGlyphs() {
-    const out = { box: [8, 24, 356, 110], x: M - 4, base: 120, gap: 10, big: {}, small: {} };
-    for (const ch of "0123456789:") out.big[ch] = glyph(ch, `bold 96px ${SERIF}`);
-    for (const ch of ["AM", "PM"]) out.small[ch] = glyph(ch, `bold 26px ${SERIF}`);
+  function clockGlyphs(o) {
+    orient(o);
+    const out = LAND ? { box: [8, 20, 356, 132], x: M - 4, base: 140, gap: 8, big: {}, small: {} } : { box: [8, 24, 356, 110], x: M - 4, base: 120, gap: 10, big: {}, small: {} };
+    for (const ch of "0123456789:") out.big[ch] = glyph(ch, `bold ${LAND ? 120 : 96}px ${SERIF}`);
+    for (const ch of ["AM", "PM"]) out.small[ch] = glyph(ch, `bold ${LAND ? 30 : 26}px ${SERIF}`);
     return out;
   }
   // the Spotify corner, for the board to fill in itself: its frame (label, art border, arrows, empty heart,
   // footer), where things go, the filled heart, and the two fonts as letters
-  function playingKit() {
-    const [ax, ay, S] = MUSIC.art;
-    const c = document.createElement("canvas"); c.width = W; c.height = H;
-    const ctx = c.getContext("2d");
-    draw(c, { board_render: true, playing: { song: "", artist: "", liked: false } }, 3, null);
+  function playingKit(o) {
+    const c = document.createElement("canvas");
+    draw(c, { board_render: true, orientation: o, playing: { song: "", artist: "", liked: false } }, 3, null);
+    const ctx = c.getContext("2d"), [ax, ay, S] = MUSIC.art;
     ctx.fillStyle = "#fff"; ctx.fillRect(ax, ay, S, S); // an empty art box: the board fills it
     const frame = bits(ctx, 0, 0, W, H);
     const hearts = [false, true].map((f) => {
@@ -485,8 +612,8 @@
     for (let i = 32; i < 127; i++) { const ch = String.fromCharCode(i); song[ch] = glyph(ch, `bold 30px ${SERIF}`); artist[ch] = glyph(ch, `20px ${SANS}`); }
     // heart: drawn 24px left of centre and 14px above the point MUSIC.heartGap below the artist line
     const small = {}; for (const ch of "0123456789:") small[ch] = glyph(ch, `bold 14px ${SANS}`);
-    return { art: [ax, ay, S], frame, bar: { ...MUSIC.bar, glyphs: small }, heart: { dx: -24, dy: MUSIC.heartGap - 14, empty: hearts[0], full: hearts[1] },
-      song: { base: MUSIC.song, lh: MUSIC.lh, max: W - 2 * M, glyphs: song }, artistGap: MUSIC.artistGap, artist: { max: W - 2 * M, glyphs: artist } };
+    return { w: W, h: H, cx: MUSIC.cx, art: [ax, ay, S], frame, bar: { ...MUSIC.bar, glyphs: small }, heart: { dx: -24, dy: MUSIC.heartGap - 14, empty: hearts[0], full: hearts[1] },
+      song: { base: MUSIC.song, lh: MUSIC.lh, max: MUSIC.max, glyphs: song }, artistGap: MUSIC.artistGap, artist: { max: MUSIC.max, glyphs: artist } };
   }
   // a rectangle of a canvas as 1-bit rows (set bit = black)
   function bits(ctx, x0, y0, w, h) {
