@@ -3,7 +3,8 @@
 // Bernard (the Lounge worker) hands over each page already drawn, by the same code as the Lounge
 // preview, so the board shows exactly what the preview shows. The board only:
 //   - sets the clock on the "Right now" page itself (partial refresh, every 1/5/15 minutes),
-//   - shows what Spotify is playing there, with the album art (turn = skip, press = like, hold = back to the paper),
+//   - draws the Music page itself from what Spotify is playing: album art, time bar, song
+//     (turn = skip, press = like, hold = back to the paper),
 //   - turns pages with the side wheel (turn = page, press = read in full / back),
 //   - rings the alarm through the speaker (press = snooze, turn = stop),
 //   - and updates itself over Wi-Fi when a new version is published on joban.me.
@@ -31,7 +32,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 3
+#define FW_VERSION 4
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
 
@@ -65,14 +66,15 @@ struct Glyph { float adv; int w, h, ox, oy; uint8_t *bits; };
 Glyph big[11], smallAM, smallPM; bool haveGlyphs = false;
 int boxX, boxY, boxW, boxH, clockX, clockBase, clockGap;
 
-// Spotify's corner: its frame and letters, drawn in the paper's fonts by Bernard's side
-struct Font { Glyph g[95]; int base, max; };
-Font songF, artistF; bool haveKit = false;
-uint8_t *frameBits = nullptr, *heartBits = nullptr; int frameTop = 343, frameW, frameH, heartX, heartY, heartW, heartH, artX, artY, artS;
+// the Music page: its frame and letters, drawn in the paper's fonts by Bernard's side
+struct Font { Glyph g[95]; };
+Font songF, artistF; Glyph barG[11]; bool haveKit = false;
+uint8_t *frameBits = nullptr, *heartEmpty = nullptr, *heartFull = nullptr;
+int artX, artY, artS, songBase, songLH, songMax, artistGap, artistMax, heartDX, heartDY, barX, barY, barW, barH, barTimes;
 // what's playing
 String songId = "", songName = "", songArtist = "";
 bool songPlaying = false, songLiked = false, shownActive = false; String shownKey = "";
-uint32_t lastPlayingAt = 0, lastSongPoll = 0;
+uint32_t lastPlayingAt = 0, lastSongPoll = 0, progressAt = 0; int progressMs = 0, durationMs = 0, shownBar = -1;
 uint8_t *artBits = nullptr;   // artS x artS, 1 = black
 
 // ---------------------------------------------------------------- settings from the Lounge
@@ -163,27 +165,57 @@ void tickClock(bool force) {
   EPD_3IN97_Sleep();
 }
 
-// ================================================================ Spotify's corner
+// ================================================================ the Music page
 bool songActive() { return songId.length() && (songPlaying || millis() - lastPlayingAt < 10 * 60000UL); }
 void blit(const uint8_t *bits, int x0, int y0, int w, int h) {       // black pixels only
   int rb = (w + 7) / 8;
   for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (bits[y * rb + x / 8] & (0x80 >> (x % 8))) bwSet(x0 + x, y0 + y, true);
 }
-int textWidth(Font &f, const String &t) { float w = 0; for (char c : t) if (c >= 32 && c < 127) w += f.g[c - 32].adv; return (int)w; }
-void textLine(Font &f, String t) {
-  if (textWidth(f, t) > f.max) { while (t.length() && textWidth(f, t + "...") > f.max) t.remove(t.length() - 1); t.trim(); t += "..."; }
-  float pen = (PW - textWidth(f, t)) / 2.0f;
-  for (char c : t) { if (c < 32 || c > 126) continue; const Glyph &g = f.g[c - 32]; drawGlyph(g, (int)lroundf(pen), f.base); pen += g.adv; }
+float textWidth(Glyph *g, const String &t) { float w = 0; for (char c : t) if (c >= 32 && c < 127) w += g[c - 32].adv; return w; }
+void drawText(Glyph *g, const String &t, float x, int base) { for (char c : t) { if (c < 32 || c > 126) continue; drawGlyph(g[c - 32], (int)lroundf(x), base); x += g[c - 32].adv; } }
+void centred(Glyph *g, const String &t, int base) { drawText(g, t, (PW - textWidth(g, t)) / 2, base); }
+// up to n lines, words kept whole, the last one cut short with "..." if it has to be
+int wrapLines(Glyph *g, const String &text, int max, int n, String *out) {
+  int count = 0; String line = "", rest = text; rest.trim();
+  while (rest.length() && count < n) {
+    int sp = rest.indexOf(' '); String word = sp < 0 ? rest : rest.substring(0, sp);
+    String trial = line.length() ? line + " " + word : word;
+    if (textWidth(g, trial) <= max || !line.length()) { line = trial; rest = sp < 0 ? "" : rest.substring(sp + 1); }
+    else { out[count++] = line; line = ""; }
+  }
+  if (count < n && line.length()) out[count++] = line;
+  if (rest.length() && count) {                      // didn't fit: shorten the last line
+    String &l = out[count - 1]; l += " " + rest;
+    while (l.length() && textWidth(g, l + "...") > max) l.remove(l.length() - 1);
+    l.trim(); l += "...";
+  }
+  return count;
 }
-// paint the corner over the "coming up" list
-void drawPlaying() {
-  if (!haveKit) return;
-  for (int y = frameTop; y < PH; y++) for (int x = 0; x < PW; x++) bwSet(x, y, false);
-  blit(frameBits, 0, frameTop, frameW, frameH);
+int elapsed() { long e = progressMs + (songPlaying ? (long)(millis() - progressAt) : 0); return (int)constrain(e, 0L, (long)durationMs); }
+String mmss(int ms) { int s = ms / 1000; char b[8]; snprintf(b, 8, "%d:%02d", s / 60, s % 60); return b; }
+int barFill() { return durationMs ? (int)((long)barW * elapsed() / durationMs) : 0; }
+const Glyph &barGlyph(char c) { return barG[c == ':' ? 10 : constrain(c - '0', 0, 9)]; }
+void drawBar() {
+  for (int y = barY - 2; y < barTimes + 4; y++) for (int x = 0; x < PW; x++) bwSet(x, y, false);
+  for (int x = barX; x < barX + barW; x++) { bwSet(x, barY, true); bwSet(x, barY + barH - 1, true); }
+  for (int y = barY; y < barY + barH; y++) { bwSet(barX, y, true); bwSet(barX + barW - 1, y, true); }
+  int f = barFill(); for (int y = barY; y < barY + barH; y++) for (int x = barX; x < barX + f; x++) bwSet(x, y, true);
+  String a = mmss(elapsed()), b = mmss(durationMs);
+  float wb = 0; for (char c : b) wb += barGlyph(c).adv;
+  float x = barX; for (char c : a) { drawGlyph(barGlyph(c), (int)lroundf(x), barTimes); x += barGlyph(c).adv; }
+  x = barX + barW - wb; for (char c : b) { drawGlyph(barGlyph(c), (int)lroundf(x), barTimes); x += barGlyph(c).adv; }
+  shownBar = barFill() * 1000 + elapsed() / 15000;
+}
+void drawMusic() {
+  memset(bw, 0xFF, BW);
+  blit(frameBits, 0, 0, PW, PH);
   if (artBits) for (int y = 0; y < artS; y++) for (int x = 0; x < artS; x++) if (artBits[y * artS + x]) bwSet(artX + x, artY + y, true);
-  textLine(songF, songName);
-  textLine(artistF, songArtist);
-  if (songLiked) blit(heartBits, heartX, heartY, heartW, heartH);
+  drawBar();
+  String lines[2]; int n = wrapLines(songF.g, songName, songMax, 2, lines);
+  for (int i = 0; i < n; i++) centred(songF.g, lines[i], songBase + i * songLH);
+  int ab = songBase + max(0, n - 1) * songLH + artistGap;
+  String art1[1]; if (wrapLines(artistF.g, songArtist, artistMax, 1, art1)) centred(artistF.g, art1[0], ab);
+  blit(songLiked ? heartFull : heartEmpty, PW / 2 + heartDX, ab + heartDY, 48, 30);
 }
 
 // ================================================================ showing a page
@@ -192,7 +224,11 @@ View *findView(int page, int sub) { for (int i = 0; i < nViews; i++) if (views[i
 void pollPlaying();
 void post(const String &path);
 void show() {
-  if (curPage == 2 && curSub == -1 && WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 8000) pollPlaying();
+  if (curPage == 3 && curSub == -1) {
+    if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 8000) pollPlaying();
+    shownActive = songActive() && haveKit; shownKey = songId + (songLiked ? "+" : "");
+    if (shownActive) { drawMusic(); EPD_3IN97_ShowBW(bw); partials = 0; EPD_3IN97_Sleep(); return; }
+  }
   View *v = findView(curPage, curSub);
   if (!v) { message("Waiting for the paper", "Bernard hasn't handed over", "today's pages yet.", "They'll appear here on their own."); return; }
   if (v->grey) {
@@ -211,8 +247,6 @@ void show() {
       }
     }
     if (curPage == 2 && curSub == -1) {
-      shownActive = songActive(); shownKey = songId + (songLiked ? "+" : "");
-      if (shownActive) drawPlaying();
       if (haveGlyphs && timeKnown()) { struct tm t; getLocalTime(&t); drawClock(t); lastClockMin = t.tm_hour * 60 + t.tm_min; }
     }
     EPD_3IN97_ShowBW(bw);
@@ -221,31 +255,37 @@ void show() {
   EPD_3IN97_Sleep();
 }
 
-// the song changed (or stopped): redraw only the bottom of the page, no flash
-void refreshCorner() {
-  if (curPage != 2 || curSub != -1) return;
-  View *v = findView(2, -1); if (!v || v->grey) return;
-  bool active = songActive(); String k = songId + (songLiked ? "+" : "");
-  if (active == shownActive && (!active || k == shownKey)) return;
-  // the window on the panel: the page from frameTop down
-  int ax, ay, bx, by; mapXY(0, frameTop, ax, ay); mapXY(PW - 1, PH - 1, bx, by);
-  int x0 = min(ax, bx) & ~7, x1 = (max(ax, bx) + 8) & ~7, y0 = min(ay, by), y1 = max(ay, by) + 1;
-  if (x1 > 800) x1 = 800;
+// the Music page while it's up: a new song or a like redraws the page without a flash;
+// otherwise just the time bar moves, every 15 seconds or so
+void refreshMusic() {
+  if (curPage != 3 || curSub != -1) return;
+  bool active = songActive() && haveKit; String k = songId + (songLiked ? "+" : "");
+  if (active != shownActive || (active && k != shownKey)) {
+    memcpy(scratch, bw, BW);
+    if (active) drawMusic();
+    else {
+      View *v = findView(3, -1); if (!v) return;
+      memset(bw, 0xFF, BW);
+      for (int y = 0; y < 480; y++) for (int x = 0; x < 800; x++) {
+        int i = y * 800 + x;
+        if (((v->data[i >> 2] >> (6 - 2 * (i & 3))) & 3) < 2) { int X = flip ? 799 - x : x, Y = flip ? 479 - y : y; bw[Y * 100 + (X >> 3)] &= ~(0x80 >> (X & 7)); }
+      }
+    }
+    shownActive = active; shownKey = k;
+    if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialBW(bw, scratch, 0, 0, 800, 480);
+    EPD_3IN97_Sleep();
+    return;
+  }
+  if (!active || !songPlaying || barFill() * 1000 + elapsed() / 15000 == shownBar) return;
+  // just the bar's strip
+  int ax, ay, bx, by; mapXY(0, barY - 2, ax, ay); mapXY(PW - 1, barTimes + 3, bx, by);
+  int x0 = min(ax, bx) & ~7, x1 = min(800, (max(ax, bx) + 8) & ~7), y0 = min(ay, by), y1 = max(ay, by) + 1;
   int wb = (x1 - x0) / 8, n = wb * (y1 - y0);
   uint8_t *before = scratch, *now = scratch + n;
   for (int y = y0; y < y1; y++) memcpy(before + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
-  // put back the printed "coming up" part, then the corner over it if something's on
-  for (int y = frameTop; y < PH; y++) for (int x = 0; x < PW; x++) {
-    int X, Y; mapXY(x, y, X, Y); int i = (flip ? (479 - Y) * 800 + (799 - X) : Y * 800 + X);
-    bwSet(x, y, ((v->data[i >> 2] >> (6 - 2 * (i & 3))) & 3) < 2);
-  }
-  if (active) drawPlaying();
-  shownActive = active; shownKey = k;
-  if (++partials >= 30) { partials = 0; EPD_3IN97_ShowBW(bw); }
-  else {
-    for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
-    EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
-  }
+  drawBar();
+  for (int y = y0; y < y1; y++) memcpy(now + (y - y0) * wb, bw + y * 100 + x0 / 8, wb);
+  if (++partials >= 40) { partials = 0; EPD_3IN97_ShowBW(bw); } else EPD_3IN97_PartialBW(now, before, x0, y0, x1, y1);
   EPD_3IN97_Sleep();
 }
 
@@ -287,23 +327,25 @@ bool fetchGlyphs() {
   loadGlyph(smallAM, d["small"]["AM"]); loadGlyph(smallPM, d["small"]["PM"]);
   return haveGlyphs = true;
 }
-void loadFont(Font &f, JsonObject o) {
-  f.base = o["base"]; f.max = o["max"];
-  for (int i = 0; i < 95; i++) { char k[2] = { (char)(32 + i), 0 }; loadGlyph(f.g[i], o["glyphs"][k]); }
-}
+void loadFont(Font &f, JsonObject g) { for (int i = 0; i < 95; i++) { char k[2] = { (char)(32 + i), 0 }; loadGlyph(f.g[i], g[k]); } }
 bool fetchKit() {
   HTTPClient http; if (!get("/board/kit", http)) return false;
   if (http.GET() != 200) { http.end(); return false; }
   JsonDocument d; DeserializationError e = deserializeJson(d, http.getString()); http.end();
-  if (e) return false;
+  if (e || (int)(d["frame"]["h"] | 0) != PH) return false;   // an old kit (the corner version): wait for the new one
   size_t n;
-  frameTop = d["top"]; frameW = d["frame"]["w"]; frameH = d["frame"]["h"];
   if (frameBits) free(frameBits); frameBits = b64(d["frame"]["bits"] | "", n);
-  heartX = d["heart"]["x"]; heartY = d["heart"]["y"]; heartW = d["heart"]["w"]; heartH = d["heart"]["h"];
-  if (heartBits) free(heartBits); heartBits = b64(d["heart"]["bits"] | "", n);
+  if (heartEmpty) free(heartEmpty); heartEmpty = b64(d["heart"]["empty"]["bits"] | "", n);
+  if (heartFull) free(heartFull); heartFull = b64(d["heart"]["full"]["bits"] | "", n);
+  heartDX = d["heart"]["dx"]; heartDY = d["heart"]["dy"];
   artX = d["art"][0]; artY = d["art"][1]; artS = d["art"][2];
-  loadFont(songF, d["song"]); loadFont(artistF, d["artist"]);
-  return haveKit = frameBits && heartBits;
+  barX = d["bar"]["x"]; barY = d["bar"]["y"]; barW = d["bar"]["w"]; barH = d["bar"]["h"]; barTimes = d["bar"]["times"];
+  const char *digits = "0123456789:";
+  for (int i = 0; i < 11; i++) { char k[2] = { digits[i], 0 }; loadGlyph(barG[i], d["bar"]["glyphs"][k]); }
+  songBase = d["song"]["base"]; songLH = d["song"]["lh"]; songMax = d["song"]["max"]; artistGap = d["artistGap"]; artistMax = d["artist"]["max"];
+  loadFont(songF, d["song"]["glyphs"]); loadFont(artistF, d["artist"]["glyphs"]);
+  free(artBits); artBits = nullptr; songId = "";       // the art box may have changed size
+  return haveKit = frameBits && heartEmpty && heartFull;
 }
 
 // album art: Spotify's JPEG, made grey, sized to the box, then dithered to black and white
@@ -363,6 +405,7 @@ void pollPlaying() {
   if (songPlaying) lastPlayingAt = millis();
   if (!id.length()) { if (!songPlaying && millis() - lastPlayingAt > 10 * 60000UL) songId = ""; return; }
   songLiked = d["liked"] | false;
+  progressMs = d["progress"] | 0; durationMs = d["duration"] | 0; progressAt = millis();
   if (id != songId) {
     songId = id; songName = (const char *)(d["song"] | ""); songArtist = (const char *)(d["artist"] | "");
     if (!fetchArt(d["art"] | "")) { free(artBits); artBits = nullptr; }
@@ -389,7 +432,7 @@ bool poll() {
   { const char *sn = s["chime"]["sound"] | "bells"; chosenSound = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
   volume = s["chime"]["volume"] | 6; fadeIn = s["chime"]["fade_in_seconds"] | 30;
   JsonObject b = s["board"];
-  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 2);
+  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 3);
   nightOn = b["night_on"] | false; nightFrom = hm(b["night_from"] | "23:30"); nightTo = hm(b["night_to"] | "06:30");
   bool newFlip = b["flip"] | false;
 
@@ -533,11 +576,11 @@ void onKey(int k);
 // 1 up, 2 down, 3 press, 4 hold
 void act(int k) {
   bool was = ringing || snoozeUntil;
-  bool corner = curPage == 2 && curSub == -1 && shownActive && !was;
+  bool corner = curPage == 3 && curSub == -1 && shownActive && !was;
   if (k == 4) {
     if (was) { onKey(3); return; }
     lastInput = millis();
-    if (curPage == 2) { curPage = 0; curSub = -1; pending = true; return; }   // hold: back to the paper
+    if (curPage == 3) { curPage = 0; curSub = -1; pending = true; return; }   // hold: back to the paper
     k = 3;
   }
   onKey(k);
@@ -548,16 +591,16 @@ void onKey(int k) {
   if (previewing) { stopRinging(); return; }
   if (ringing) { if (k == 3) { stopRinging(); snoozeUntil = millis() + snoozeMin * 60000UL; } else stopRinging(); return; }
   if (snoozeUntil && k != 3) { snoozeUntil = 0; return; }   // turning during a snooze switches the alarm off for today
-  // Spotify's corner is up: turn skips, press likes (each refreshes just the corner)
-  if (curPage == 2 && curSub == -1 && shownActive) {
-    if (k == 3) { songLiked = !songLiked; refreshCorner(); post("/board/like?id=" + songId + "&on=" + (songLiked ? "1" : "0")); }
-    else { post(String("/board/skip?dir=") + (k == 2 ? "next" : "previous")); delay(700); pollPlaying(); refreshCorner(); }
+  // music on: turn skips, press likes (each redraws without a flash)
+  if (curPage == 3 && curSub == -1 && shownActive) {
+    if (k == 3) { songLiked = !songLiked; refreshMusic(); post("/board/like?id=" + songId + "&on=" + (songLiked ? "1" : "0")); }
+    else { post(String("/board/skip?dir=") + (k == 2 ? "next" : "previous")); delay(700); pollPlaying(); refreshMusic(); }
     return;
   }
   int n = detailCount(curPage);
   if (k == 3) { if (curSub == -1 && n > 0) curSub = 0; else curSub = -1; }
   else if (curSub >= 0) curSub = (curSub + (k == 2 ? 1 : n - 1)) % n;
-  else { curPage = (curPage + (k == 2 ? 1 : 2)) % 3; }
+  else { curPage = (curPage + (k == 2 ? 1 : 3)) % 4; }
 }
 
 // ================================================================ start
@@ -625,10 +668,13 @@ void loop() {
   if (millis() - lastPing > 5000 && WiFi.status() == WL_CONNECTED && !pending) ping();
   bool night = inNight();
   if (!night && !pending) tickClock(false);
-  if (!night && !pending && curPage == 2 && curSub == -1 && WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 10000) { pollPlaying(); refreshCorner(); }
+  if (!night && !pending && curPage == 3 && curSub == -1) {
+    if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 10000) pollPlaying();
+    refreshMusic();
+  }
 
   // after 15 quiet minutes, go back to the page it wakes up on
-  if (!night && lastInput && millis() - lastInput > 15 * 60000UL && (curPage != startPage || curSub != -1)) { lastInput = 0; curPage = startPage; curSub = -1; show(); }
+  if (!night && lastInput && millis() - lastInput > 15 * 60000UL && (curPage != startPage || curSub != -1) && !(curPage == 3 && songActive())) { lastInput = 0; curPage = startPage; curSub = -1; show(); }
 
   if (millis() - lastPoll > 5 * 60000UL || !lastPoll) {
     lastPoll = millis();

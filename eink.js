@@ -7,7 +7,7 @@
   const W = 480, H = 800, M = 22;
   // Literata was drawn for e-readers; Atkinson Hyperlegible for legibility at small sizes.
   const SERIF = 'Literata, Georgia, serif', SANS = '"Atkinson Hyperlegible", Arial, sans-serif';
-  const PAGES = ["The paper", "Today's work", "Right now"];
+  const PAGES = ["The paper", "Today's work", "Right now", "Music"];
 
   const SAMPLE = {
     shift: { where: "Timberline", time: "10:00 AM - 6:00 PM" },
@@ -56,7 +56,7 @@
   function footer(ctx, page, sub, count) {
     rule(ctx, H - 40);
     ctx.font = `14px ${SANS}`;
-    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 2 ? (BOARD && !ed0.playing ? "Turn: page" : BOARD ? "Turn: skip  -  Press: like  -  Hold: paper" : "Turn: skip  -  Press: like") : "Turn: page  -  Press: read in full", M, H - 16);
+    ctx.fillText(sub != null ? "Turn: next  -  Press: back" : page === 3 ? (ed0.playing || !BOARD ? "Turn: skip  -  Press: like  -  Hold: paper" : "Turn: page") : page === 2 ? "Turn: page" : "Turn: page  -  Press: read in full", M, H - 16);
     const n = sub != null ? count : PAGES.length, cur = sub != null ? sub : page;
     for (let i = 0; i < n; i++) {
       const x = W - M - (n - 1 - i) * 18 - 5;
@@ -268,37 +268,58 @@
     ctx.textAlign = "left";
     ctx.font = `italic 18px ${SERIF}`; para(ctx, ascii(w.dress), M, 306, W - 2 * M, 2, 23);
     rule(ctx, 342);
-    // now playing
-    if (BOARD && !ed.playing) { // Spotify isn't on the board yet: what's coming up instead of a made-up song
-      let y = 368;
-      label(ctx, "COMING UP", y); y += 36;
-      const sh = ed.shift, items = [];
-      if (sh) items.push(["Work", `${ascii(sh.where)}, ${ascii(sh.time)}`]);
-      if (ed.shift_tomorrow) items.push(["Tmrw", `${ascii(ed.shift_tomorrow.where)}, ${ascii(ed.shift_tomorrow.time)}`]);
-      for (const d of (ed.due || []).slice(0, 7 - items.length)) {
-        const m = String(d.when || "").match(/^(\w{3}),?\s+\w+\s+(\d{1,2})/);
-        items.push([m ? `${m[1]} ${m[2]}` : "", (d.course ? d.course + ": " : "") + ascii(d.title)]);
-      }
-      if (!items.length) { ctx.font = `italic 20px ${SERIF}`; ctx.fillText("A clear road ahead.", M, y); return; }
-      for (const [when, what] of items) {
-        if (y > H - 70) break;
-        ctx.font = `bold 17px ${SANS}`; ctx.fillText(when, M, y);
-        ctx.font = `17px ${SANS}`; ctx.fillText(wrap(ctx, what, W - 2 * M - 70, 1)[0] || "", M + 70, y);
-        y += 40;
-      }
+    // what's coming up: shifts, then deadlines
+    let y = 368;
+    label(ctx, "COMING UP", y); y += 36;
+    const sh = ed.shift, items = [];
+    if (sh) items.push(["Work", `${ascii(sh.where)}, ${ascii(sh.time)}`]);
+    if (ed.shift_tomorrow) items.push(["Tmrw", `${ascii(ed.shift_tomorrow.where)}, ${ascii(ed.shift_tomorrow.time)}`]);
+    for (const d of (ed.due || []).slice(0, 7 - items.length)) {
+      const m = String(d.when || "").match(/^(\w{3}),?\s+\w+\s+(\d{1,2})/);
+      items.push([m ? `${m[1]} ${m[2]}` : "", (d.course ? d.course + ": " : "") + ascii(d.title)]);
+    }
+    if (!items.length) { ctx.font = `italic 20px ${SERIF}`; ctx.fillText("A clear road ahead.", M, y); return; }
+    for (const [when, what] of items) {
+      if (y > H - 70) break;
+      ctx.font = `bold 17px ${SANS}`; ctx.fillText(when, M, y);
+      ctx.font = `17px ${SANS}`; ctx.fillText(wrap(ctx, what, W - 2 * M - 70, 1)[0] || "", M + 70, y);
+      y += 40;
+    }
+  }
+
+  // ---- page 4: music. The album takes the whole top of the page; turn = skip, press = like, hold = back to the paper ----
+  const MUSIC = { art: [0, 0, W], bar: { x: M, y: 500, w: W - 2 * M, h: 6, times: 526 }, song: 576, lh: 38, artistGap: 40, heartGap: 50 }; // artist and heart follow the title's last line
+  const mmss = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  // the time bar: a thin track, the played part solid, times underneath
+  function timeBar(ctx, progress, duration) {
+    const b = MUSIC.bar, f = duration ? Math.max(0, Math.min(1, progress / duration)) : 0;
+    ctx.lineWidth = 1.5; ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+    ctx.fillRect(b.x, b.y, Math.round(b.w * f), b.h);
+    ctx.font = `bold 14px ${SANS}`; ctx.fillText(mmss(progress), b.x, b.times);
+    ctx.textAlign = "right"; ctx.fillText(mmss(duration), b.x + b.w, b.times); ctx.textAlign = "left";
+  }
+  function music(ctx, ed) {
+    const p = ed.playing || (BOARD ? null : SAMPLE.playing);
+    if (!p) {
+      ctx.textAlign = "center";
+      ctx.font = `bold italic 34px ${SERIF}`; ctx.fillText("Nothing playing.", W / 2, 360);
+      ctx.font = `17px ${SANS}`; ctx.fillText("Put something on in Spotify and it shows up here.", W / 2, 400);
+      ctx.textAlign = "left";
       return;
     }
-    const p = ed.playing || SAMPLE.playing;
-    label(ctx, "NOW PLAYING", 368); if (!ed.playing) sample(ctx, W - M, 367);
-    const S = 266, ax = (W - S) / 2, ay = 384;
+    const [ax, ay, S] = MUSIC.art;
     pics.push({ box: [ax, ay, S, S], img: p.art ? artCache.get(p.art) : null });
-    ctx.lineWidth = 2; ctx.strokeRect(ax - 1, ay - 1, S + 2, S + 2);
-    ctx.font = `bold 34px ${SANS}`; ctx.fillText("<", M, ay + S / 2 + 12); ctx.textAlign = "right"; ctx.fillText(">", W - M, ay + S / 2 + 12);
+    if (!BOARD || p.song) timeBar(ctx, p.progress ?? 83000, p.duration ?? 245000);
+    else { ctx.fillStyle = "#fff"; ctx.fillRect(0, S, W, MUSIC.bar.times - S + 6); ctx.fillStyle = "#000"; }
+    if (!ed.playing) sample(ctx, W - M, MUSIC.bar.times + 16);
     ctx.textAlign = "center";
-    ctx.font = `bold 21px ${SERIF}`; ctx.fillText(wrap(ctx, ascii(p.song), W - 2 * M, 1)[0] || "", W / 2, ay + S + 30);
-    ctx.font = `16px ${SANS}`; ctx.fillText(ascii(p.artist), W / 2, ay + S + 52);
+    ctx.font = `bold 30px ${SERIF}`;
+    const lines = wrap(ctx, ascii(p.song), W - 2 * M, 2);
+    lines.forEach((l, i) => ctx.fillText(l, W / 2, MUSIC.song + i * MUSIC.lh));
+    const ay2 = MUSIC.song + Math.max(0, lines.length - 1) * MUSIC.lh + MUSIC.artistGap;
+    ctx.font = `20px ${SANS}`; ctx.fillText(wrap(ctx, ascii(p.artist), W - 2 * M, 1)[0] || "", W / 2, ay2);
     ctx.textAlign = "left";
-    heart(ctx, W / 2, ay + S + 72, p.liked);
+    if (!BOARD || p.song) heart(ctx, W / 2, ay2 + MUSIC.heartGap, p.liked);
   }
   // the hour-by-hour strip from the paper's forecast: now, then every 2 hours, with sunrise slotted in
   function strip(wx) {
@@ -387,7 +408,7 @@
     pics = [];
     const views = DETAILS[page] ? DETAILS[page](ed) : null;
     if (sub != null && views) { sub = Math.min(sub, views.length - 1); views[sub](ctx); footer(ctx, page, sub, views.length); }
-    else { [paper, work, now][page](ctx, ed); footer(ctx, page); }
+    else { [paper, work, now, music][page](ctx, ed); footer(ctx, page); }
     for (const { box: [x, y, w, h], img, contain } of pics) {
       if (!img) { sampleArt(ctx, [x, y, w, h]); continue; }
       if (contain) { ctx.drawImage(img, x, y, w, h); continue; } // the whole picture
@@ -448,19 +469,24 @@
   // the Spotify corner, for the board to fill in itself: its frame (label, art border, arrows, empty heart,
   // footer), where things go, the filled heart, and the two fonts as letters
   function playingKit() {
-    const S = 266, ax = (W - S) / 2, ay = 384, top = 343;
+    const [ax, ay, S] = MUSIC.art;
     const c = document.createElement("canvas"); c.width = W; c.height = H;
     const ctx = c.getContext("2d");
-    draw(c, { board_render: true, playing: { song: "", artist: "", liked: false } }, 2, null);
-    ctx.fillStyle = "#fff"; ctx.fillRect(ax, ay, S, S); ctx.fillRect(0, 0, W, top); // only the corner, and an empty art box
-    const frame = bits(ctx, 0, top, W, H - top);
-    const h = document.createElement("canvas"); h.width = W; h.height = H;
-    const hx = h.getContext("2d"); hx.fillStyle = "#fff"; hx.fillRect(0, 0, W, H); hx.fillStyle = "#000"; hx.strokeStyle = "#000";
-    heart(hx, W / 2, ay + S + 72, true);
+    draw(c, { board_render: true, playing: { song: "", artist: "", liked: false } }, 3, null);
+    ctx.fillStyle = "#fff"; ctx.fillRect(ax, ay, S, S); // an empty art box: the board fills it
+    const frame = bits(ctx, 0, 0, W, H);
+    const hearts = [false, true].map((f) => {
+      const h = document.createElement("canvas"); h.width = 48; h.height = 30;
+      const hx = h.getContext("2d"); hx.fillStyle = "#fff"; hx.fillRect(0, 0, 48, 30); hx.fillStyle = "#000"; hx.strokeStyle = "#000";
+      heart(hx, 24, 14, f);
+      return bits(hx, 0, 0, 48, 30);
+    });
     const song = {}, artist = {};
-    for (let i = 32; i < 127; i++) { const ch = String.fromCharCode(i); song[ch] = glyph(ch, `bold 21px ${SERIF}`); artist[ch] = glyph(ch, `16px ${SANS}`); }
-    return { top, art: [ax, ay, S], frame, heart: { x: W / 2 - 24, y: ay + S + 58, ...bits(hx, W / 2 - 24, ay + S + 58, 48, 30) },
-      song: { base: ay + S + 30, max: W - 2 * M, glyphs: song }, artist: { base: ay + S + 52, max: W - 2 * M, glyphs: artist } };
+    for (let i = 32; i < 127; i++) { const ch = String.fromCharCode(i); song[ch] = glyph(ch, `bold 30px ${SERIF}`); artist[ch] = glyph(ch, `20px ${SANS}`); }
+    // heart: drawn 24px left of centre and 14px above the point MUSIC.heartGap below the artist line
+    const small = {}; for (const ch of "0123456789:") small[ch] = glyph(ch, `bold 14px ${SANS}`);
+    return { art: [ax, ay, S], frame, bar: { ...MUSIC.bar, glyphs: small }, heart: { dx: -24, dy: MUSIC.heartGap - 14, empty: hearts[0], full: hearts[1] },
+      song: { base: MUSIC.song, lh: MUSIC.lh, max: W - 2 * M, glyphs: song }, artistGap: MUSIC.artistGap, artist: { max: W - 2 * M, glyphs: artist } };
   }
   // a rectangle of a canvas as 1-bit rows (set bit = black)
   function bits(ctx, x0, y0, w, h) {
