@@ -149,6 +149,7 @@ void clockWindow(int &x0, int &y0, int &x1, int &y1) {
   x0 = min(ax, bx) & ~7; x1 = (max(ax, bx) + 8) & ~7; y0 = min(ay, by); y1 = max(ay, by) + 1;
 }
 int partials = 0, lastClockMin = -1, barTicks = 0;
+uint32_t barTickCount = 0, lastRefreshMs = 0, loops = 0;
 void tickClock(bool force) {
   if (!haveGlyphs || !timeKnown() || curPage != 2 || curSub != -1) return;
   struct tm t; getLocalTime(&t);
@@ -282,7 +283,6 @@ void refreshMusic() {
 
 // ================================================================ talking to Bernard
 String playingNote = "";
-uint32_t barTickCount = 0, lastRefreshMs = 0, loops = 0;
 String lastNote() {
   return "v" + String(FW_VERSION) + " pg:" + String(curPage) + "/" + String(curSub) + " busy:" + String(EPD_busyTimeouts) + " sp:" + playingNote +
     " act:" + String(shownActive) + String(songPlaying) + " el:" + String(elapsed() / 1000) + "/" + String(durationMs / 1000) + " bar:" + String(barTickCount) +
