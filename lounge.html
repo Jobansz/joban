@@ -212,7 +212,12 @@
 
   .todos { list-style: none; display: grid; gap: 8px; }
   .todos li { padding-left: 22px; position: relative; font-size: .92rem; }
-  .todos li::before { content: ""; position: absolute; left: 0; top: .4em; width: 10px; height: 10px; border: 1px solid var(--brass); }
+  .todos li { padding-left: 0; }
+  .todos label { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+  .todos input { appearance: none; -webkit-appearance: none; flex: none; width: 16px; height: 16px; margin: .2em 0 0; border: 1px solid var(--brass); border-radius: 2px; background: transparent; cursor: pointer; display: grid; place-items: center; }
+  .todos input:checked { background: var(--brass); }
+  .todos input:checked::after { content: ""; width: 4px; height: 8px; border: solid #1b130c; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+  .todos li.done label { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(201,164,106,.5); }
   .edition-head { font-family: "Fraunces", serif; font-size: 1.5rem; line-height: 1.15; margin-bottom: 6px; }
 
   .savebar {
@@ -1085,7 +1090,13 @@ function renderEdition(flash) {
   Eink.refresh($("einkCanvas"), window.einkEd, einkPage, flash, einkSub);
   $("einkPage").textContent = Eink.PAGES[einkPage] + (einkSub != null ? " · full" : "");
   $("edTodos").innerHTML = "";
-  for (const t of (ed.todos || []).slice(0, 6)) { const li = document.createElement("li"); li.textContent = t; $("edTodos").appendChild(li); }
+  for (const t of (ed.todos || []).slice(0, 6)) {
+    const li = document.createElement("li"), lab = document.createElement("label"), box = document.createElement("input");
+    box.type = "checkbox"; box.checked = !!settings?.done?.some((d) => d.toLowerCase() === t.toLowerCase());
+    li.classList.toggle("done", box.checked);
+    box.onchange = () => tickTodo(t, box.checked, li, box);
+    lab.append(box, document.createTextNode(t)); li.appendChild(lab); $("edTodos").appendChild(li);
+  }
   $("edHead").textContent = ed.headline || "";
 }
 // turning: between pages, or between full versions once you've pressed in
@@ -1538,8 +1549,26 @@ function bindRange(id, value, set, fmt, onChange = dirty) {
 document.querySelectorAll("#sounds .sound").forEach((b) => b.addEventListener("click", () => {
   settings.chime.sound = b.dataset.s;
   document.querySelectorAll("#sounds .sound").forEach((x) => x.classList.toggle("on", x === b));
-  play(b.dataset.s); dirty();
+  play(b.dataset.s); ringBoard(b.dataset.s); dirty();
 }));
+// the board plays a few seconds of it too (if it's on and paired), at the volume set here
+function ringBoard(sound) {
+  api("/paper/board/chime", { method: "POST", body: JSON.stringify({ sound, volume: settings?.chime?.volume ?? 6 }) }).catch(() => {});
+}
+
+// ticking a to-do files it straight away: the paper and the board leave it out from then on
+async function tickTodo(t, on, li, box) {
+  if (!settings) return;
+  const list = settings.done.filter((d) => d.toLowerCase() !== t.toLowerCase());
+  if (on) list.push(t);
+  li.classList.toggle("done", on); box.disabled = true;
+  try {
+    const d = await api("/paper/settings", { method: "PUT", body: JSON.stringify({ settings: { ...settings, done: list }, sha, previous_place: prevPlace }) });
+    sha = d.sha; settings.done = d.settings.done;
+    renderPaperSettings();
+  } catch (err) { box.checked = !on; li.classList.toggle("done", !on); $("toast").textContent = err.message; $("toast").classList.add("err"); $("savebar").classList.add("show"); }
+  box.disabled = false;
+}
 
 function dirty() {
   $("toast").textContent = "Bernard is holding your changes"; $("toast").classList.remove("err");
@@ -1575,7 +1604,7 @@ function play(sound) {
   else if (sound === "marimba") [523, 659, 784, 1047, 784, 659].forEach((f, i) => note(f, i * 0.22, 0.6, [[1, 1], [4, 0.25]], vol));
   else [392, 494, 587, 784].forEach((f, i) => note(f, i * 0.8, 2.8, [[1, 1], [2, 0.2]], vol * (0.4 + i * 0.2)));
 }
-$("preview").addEventListener("click", () => play(settings ? settings.chime.sound : "bells"));
+$("preview").addEventListener("click", () => { const s = settings ? settings.chime.sound : "bells"; play(s); ringBoard(s); });
 
 // ---------- the desk ----------
 const DESKS = [

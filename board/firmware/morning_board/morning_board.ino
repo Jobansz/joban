@@ -31,7 +31,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 2
+#define FW_VERSION 3
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "PST8PDT,M3.2.0,M11.1.0";
 
@@ -78,7 +78,7 @@ uint8_t *artBits = nullptr;   // artS x artS, 1 = black
 // ---------------------------------------------------------------- settings from the Lounge
 int alarmAt[7];                           // minutes after midnight per weekday (0 = Sunday), -1 = off
 int snoozeMin = 9, volume = 6, fadeIn = 30, clockEvery = 1, startPage = 0;
-volatile int soundId = 0;               // 0 bells, 1 marimba, 2 soft rise
+volatile int soundId = 0; int chosenSound = 0;               // 0 bells, 1 marimba, 2 soft rise
 bool nightOn = false; int nightFrom = 23 * 60 + 30, nightTo = 6 * 60 + 30;
 
 Preferences prefs;
@@ -386,7 +386,7 @@ bool poll() {
   const char *days[7] = { "sun", "mon", "tue", "wed", "thu", "fri", "sat" };
   for (int i = 0; i < 7; i++) { const char *v = s["alarm"][days[i]] | "off"; alarmAt[i] = strcmp(v, "off") ? hm(v) : -1; }
   snoozeMin = s["snooze_minutes"] | 9;
-  { const char *sn = s["chime"]["sound"] | "bells"; soundId = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
+  { const char *sn = s["chime"]["sound"] | "bells"; chosenSound = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
   volume = s["chime"]["volume"] | 6; fadeIn = s["chime"]["fade_in_seconds"] | 30;
   JsonObject b = s["board"];
   clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 2);
@@ -458,13 +458,13 @@ void pair() {
 }
 
 // ================================================================ the alarm
-volatile bool ringing = false; volatile uint32_t ringStart = 0;
+volatile bool ringing = false, previewing = false; volatile uint32_t ringStart = 0; uint32_t previewUntil = 0;
 uint32_t snoozeUntil = 0; int firedKey = -1;
 void chimeTask(void *) {
   int16_t buf[480]; float t = 0; const float dt = 1.0f / RATE;
   while (true) {
     if (!ringing) { t = 0; vTaskDelay(50); continue; }
-    float fade = fadeIn > 0 ? min(1.0f, (millis() - ringStart) / (fadeIn * 1000.0f)) : 1.0f;
+    float fade = previewing || fadeIn <= 0 ? 1.0f : min(1.0f, (millis() - ringStart) / (fadeIn * 1000.0f));
     float gain = 0.08f + 0.92f * fade;
     for (int i = 0; i < 480; i++, t += dt) {
       float v = 0;
@@ -486,16 +486,42 @@ void chimeTask(void *) {
   }
 }
 void startRinging() {
+  previewing = false; soundId = chosenSound;
   if (codec) es8311_voice_volume_set(codec, 40 + volume * 5, nullptr);
   digitalWrite(PA_CTRL, HIGH);
   ringStart = millis(); ringing = true;
 }
-void stopRinging() { ringing = false; delay(60); digitalWrite(PA_CTRL, LOW); }
+void stopRinging() { ringing = false; previewing = false; previewUntil = 0; delay(60); digitalWrite(PA_CTRL, LOW); }
+// a few seconds of a chime, when it's picked in the Lounge
+void preview(int id, int vol) {
+  if (ringing && !previewing) return;          // never cut into a real alarm
+  soundId = id;
+  if (codec) es8311_voice_volume_set(codec, 40 + vol * 5, nullptr);
+  digitalWrite(PA_CTRL, HIGH);
+  previewing = true; ringStart = millis(); ringing = true; previewUntil = millis() + 5000;
+}
+// every few seconds: has the Lounge asked for anything right now?
+NetworkClientSecure pingTls; HTTPClient pingHttp; uint32_t lastPing = 0;
+void ping() {
+  lastPing = millis();
+  pingHttp.setReuse(true); pingHttp.setTimeout(4000);
+  if (!pingHttp.begin(pingTls, String(API) + "/board/ping")) return;
+  pingHttp.addHeader("Authorization", "Bearer " + key);
+  if (pingHttp.GET() == 200) {
+    JsonDocument d;
+    if (!deserializeJson(d, pingHttp.getString()) && !d["chime"].isNull()) {
+      const char *sn = d["chime"]["sound"] | "bells";
+      preview(!strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0, d["chime"]["volume"] | 6);
+    }
+  }
+  pingHttp.end();
+}
 void checkAlarm() {
   if (!timeKnown()) return;
   struct tm t; getLocalTime(&t);
   int m = t.tm_hour * 60 + t.tm_min, k = t.tm_yday * 1440 + m;
   if (ringing && millis() - ringStart > 15 * 60000UL) stopRinging(); // nobody's there: give up after 15 minutes
+  if (previewing && millis() > previewUntil) stopRinging();
   if (!ringing && snoozeUntil && millis() > snoozeUntil) { snoozeUntil = 0; startRinging(); }
   if (!ringing && alarmAt[t.tm_wday] == m && firedKey != k) { firedKey = k; snoozeUntil = 0; startRinging(); }
 }
@@ -519,6 +545,7 @@ void act(int k) {
 }
 void onKey(int k) {
   lastInput = millis();
+  if (previewing) { stopRinging(); return; }
   if (ringing) { if (k == 3) { stopRinging(); snoozeUntil = millis() + snoozeMin * 60000UL; } else stopRinging(); return; }
   if (snoozeUntil && k != 3) { snoozeUntil = 0; return; }   // turning during a snooze switches the alarm off for today
   // Spotify's corner is up: turn skips, press likes (each refreshes just the corner)
@@ -572,7 +599,7 @@ void setup() {
   wm.setConnectTimeout(30);
   if (!wm.autoConnect("Morning Paper")) ESP.restart();
   configTzTime(TZ_PACIFIC, "pool.ntp.org", "time.google.com");
-  tls.setCACert(ROOT_CAS);
+  tls.setCACert(ROOT_CAS); pingTls.setCACert(ROOT_CAS);
 
   pair();
   message("Fetching the paper", "Bernard is bringing today's", "pages over.");
@@ -595,6 +622,7 @@ void loop() {
   if (pending && millis() - lastKeyAt > 350) { pending = false; show(); }
 
   checkAlarm();
+  if (millis() - lastPing > 5000 && WiFi.status() == WL_CONNECTED && !pending) ping();
   bool night = inNight();
   if (!night && !pending) tickClock(false);
   if (!night && !pending && curPage == 2 && curSub == -1 && WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 10000) { pollPlaying(); refreshCorner(); }
