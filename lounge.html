@@ -869,7 +869,7 @@
         <div class="panel">
           <span class="eyebrow">The board</span>
           <div class="field"><label>Clock updates every</label><div class="seg small" id="psClock"><button type="button" data-v="1">1 min</button><button type="button" data-v="5">5 min</button><button type="button" data-v="15">15 min</button></div></div>
-          <div class="field"><label>Wakes up on</label><div class="seg small" id="psStart"><button type="button" data-v="0">The paper</button><button type="button" data-v="1">Today's work</button><button type="button" data-v="2">Right now</button><button type="button" data-v="3">Music</button><button type="button" data-v="4">Reach</button></div></div>
+          <div class="field"><label>Wakes up on</label><div class="seg small" id="psStart"><button type="button" data-v="11">Home</button><button type="button" data-v="0">The Paper</button><button type="button" data-v="2">Clock</button><button type="button" data-v="3">Spotify</button><button type="button" data-v="5">Weather</button></div></div>
           <div class="row-sw" style="margin-top:22px"><span>Night mode <small>screen freezes, no chime</small></span><label class="sw"><input type="checkbox" id="psNightOn"><span></span></label></div>
           <div class="two"><div class="field"><label for="psNightFrom">From</label><input type="time" id="psNightFrom"></div><div class="field"><label for="psNightTo">Until</label><input type="time" id="psNightTo"></div></div>
           <div class="field"><label>The board</label><div class="seg small" id="psOrient"><button type="button" data-v="portrait">Standing up</button><button type="button" data-v="landscape">Lying down</button></div></div>
@@ -1026,7 +1026,7 @@
   <button class="btn-brass" id="save">Save</button>
 </div>
 
-<script src="eink.js?v=14"></script>
+<script src="eink.js?v=15"></script>
 <script src="pit-bar.js"></script>
 <script>
 const API = "https://lounge.jobanxy.workers.dev";
@@ -1091,7 +1091,7 @@ async function loadPaper() {
   try {
     const [e, s] = await Promise.all([api("/paper/edition"), api("/paper/settings")]);
     edition = e.edition; settings = s.settings; sha = s.sha;
-    if (settings?.board && einkPage === 0) einkPage = settings.board.start_page || 0; // the board wakes on this page
+    if (settings?.board && !einkTouched) einkPage = settings.board.start_page ?? 11; // the board wakes on this page
     renderEdition(); renderSettings(); renderPaperSettings(); updateAlarmTag(); boardStatus(); loadPictures();
     if (location.hash === "#study") loadStudy();
   } catch (err) { $("clipDate").textContent = err.message; }
@@ -1099,11 +1099,11 @@ async function loadPaper() {
 
 window.EINK_PROXY = API + "/art/img?u=";
 let einkSub = null; // inside a full version (pressed), which one
-let einkPage = 0, einkActual = false, dailyPreview = null, artSeed = Math.floor(Date.now() / 86400000);
+let einkPage = 11, homeSel = 0, einkTouched = false, einkActual = false, dailyPreview = null, artSeed = Math.floor(Date.now() / 86400000);
 function renderEdition(flash) {
   const ed = edition || {};
   $("clipDate").textContent = ed.date ? `${ed.date} edition · printed ${ed.updated || ""} · ${settings?.board?.orientation === "landscape" ? "800 × 480 e-ink, lying down" : "480 × 800 e-ink, standing up"}` : "No edition yet";
-  window.einkEd = { ...ed, ...(dailyPreview ? { daily: dailyPreview } : {}), reach: reachLatest, orientation: settings?.board?.orientation || "portrait", alarm: settings?.alarm || ed.alarm, chime: settings?.chime || ed.chime, snooze_minutes: settings?.snooze_minutes || ed.snooze_minutes };
+  window.einkEd = { ...ed, ...(dailyPreview ? { daily: dailyPreview } : {}), reach: reachLatest, home_sel: homeSel, orientation: settings?.board?.orientation || "portrait", alarm: settings?.alarm || ed.alarm, chime: settings?.chime || ed.chime, snooze_minutes: settings?.snooze_minutes || ed.snooze_minutes };
   $("einkBoard").classList.toggle("land", window.einkEd.orientation === "landscape");
   Eink.refresh($("einkCanvas"), window.einkEd, einkPage, flash, einkSub);
   $("einkPage").textContent = Eink.PAGES[einkPage] + (einkSub != null ? " · full" : "");
@@ -1118,16 +1118,24 @@ function renderEdition(flash) {
   $("edHead").textContent = ed.headline || "";
 }
 // turning: between pages, or between full versions once you've pressed in
+// like the board: on Home, turning moves the highlight; inside an app it browses (the full story, the next painting...)
 function turnPage(d) {
-  if (einkSub != null) { const n = Eink.detailCount(window.einkEd, einkPage); einkSub = (einkSub + d + n) % n; }
-  else einkPage = (einkPage + d + Eink.PAGES.length) % Eink.PAGES.length;
-  renderEdition(true);
+  einkTouched = true;
+  if (einkPage === Eink.HOME) homeSel = (homeSel + d + Eink.GRID.length) % Eink.GRID.length;
+  else {
+    const n = Eink.detailCount(window.einkEd, einkPage);
+    if (!n) return;
+    const at = einkSub == null ? 0 : einkSub + 1, next = (at + d + n + 1) % (n + 1);
+    einkSub = next === 0 ? null : next - 1;
+  }
+  renderEdition(einkPage !== Eink.HOME);
 }
 // pressing: into the full versions on pages 1 and 2, and back out again
+// pressing: on Home it opens the app; in an app, here, it goes back Home (on the board that's holding the wheel)
 function pressDial() {
-  if (einkSub != null) einkSub = null;
-  else if (Eink.detailCount(window.einkEd, einkPage)) einkSub = 0;
-  else return; // page 3: press likes the song (on the board)
+  einkTouched = true;
+  if (einkPage === Eink.HOME) { einkPage = Eink.GRID[homeSel]; einkSub = null; }
+  else { einkPage = Eink.HOME; einkSub = null; }
   renderEdition(true);
 }
 $("einkPress").addEventListener("click", pressDial);
@@ -1149,7 +1157,7 @@ async function waitForPaper() {
     await new Promise((r) => setTimeout(r, 15000));
     try {
       const e = (await api("/paper/edition")).edition;
-      if (e && e.date + e.updated !== before) { edition = e; einkPage = 0; renderEdition(true); break; }
+      if (e && e.date + e.updated !== before) { edition = e; einkPage = settings?.board?.start_page ?? 11; einkSub = null; renderEdition(true); break; }
     } catch {}
   }
   $("einkBoard").classList.remove("printing");

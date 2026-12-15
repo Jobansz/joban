@@ -9,7 +9,10 @@
   function orient(o) { LAND = o === "landscape"; W = LAND ? 800 : 480; H = LAND ? 480 : 800; }
   // Literata was drawn for e-readers; Atkinson Hyperlegible for legibility at small sizes.
   const SERIF = 'Literata, Georgia, serif', SANS = '"Atkinson Hyperlegible", Arial, sans-serif';
-  const PAGES = ["The paper", "Today's work", "Right now", "Music", "Reach"];
+  // every app has a page number; the home screen (11) lays them out like a phone
+  const PAGES = ["The Paper", "Work", "Clock", "Spotify", "Reach", "Weather", "Daily corner", "Emails", "View art", "Tarot", "Alarm", "Home"];
+  const HOME = 11, BUILT = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const GRID = [0, 5, 3, 1, 4, 2, 6, 7, 8];            // reading order on the home screen (rest: empty squares for now)
 
   const SAMPLE = {
     shift: { where: "Timberline", time: "10:00 AM - 6:00 PM" },
@@ -56,21 +59,23 @@
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(x - 44, y + 1, 4 + i * 4, Math.PI * 1.25, Math.PI * 1.75); ctx.stroke(); }
     ctx.fillRect(x - 45.5, y - 0.5, 3, 3);
   }
-  function footer(ctx, page, sub, count) {
-    const music = page === 3 && (ed0.playing || !BOARD), beside = LAND && music && sub == null; // beside the album
+  function footer(ctx, page, sub) {
+    const music = page === 3 && (ed0.playing || !BOARD), beside = LAND && music; // beside the album
     const x0 = beside ? 504 : M, y = H - (LAND ? 36 : 40);
     rule(ctx, y, 1, x0);
-    let t = sub != null ? "Turn: next  -  Press: back" : page === 4 ? (ed0.reach || !BOARD ? "Turn: page  -  Press: next picture" : "Turn: page") : music ? "Turn: page  -  Press: like  -  Twice: skip  -  Hold: back" : page >= 2 ? "Turn: page" : "Turn: page  -  Press: read in full";
-    if (beside) t = "Press: like  -  Twice: skip  -  Hold: back";
+    const n = 1 + detailCount(ed0, page), cur = sub == null ? 0 : sub + 1;
+    const t = page === HOME ? "Turn: choose  -  Press: open"
+      : music ? "Turn: skip  -  Press: like  -  Hold: home"
+      : page === 4 && (ed0.reach || !BOARD) ? "Turn: next picture  -  Hold: home"
+      : n > 1 ? "Turn: next  -  Hold: home" : "Hold: home";
     let z = 14; ctx.font = `${z}px ${SANS}`;
-    const room = W - M - x0 - (beside ? 0 : 90);
+    const room = W - M - x0 - (n > 1 && !beside ? 20 * n + 10 : 0);
     while (ctx.measureText(t).width > room && z > 11) ctx.font = `${--z}px ${SANS}`;
     ctx.fillText(t, x0, H - (LAND ? 13 : 16));
-    if (beside) return; // no room for the dots beside the album
-    const n = sub != null ? count : PAGES.length, cur = sub != null ? sub : page, dy = LAND ? 4 : 0;
+    if (n < 2 || beside) return;
+    const dy = LAND ? 4 : 0;
     for (let i = 0; i < n; i++) {
       const x = W - M - (n - 1 - i) * 18 - 5;
-      if (sub != null) { ctx.lineWidth = 1.5; i === cur ? ctx.fillRect(x - 5, H - 26 + dy, 10, 10) : ctx.strokeRect(x - 4.5, H - 25.5 + dy, 9, 9); continue; } // squares inside a full view
       ctx.beginPath(); ctx.arc(x, H - 21 + dy, 5, 0, Math.PI * 2);
       if (i === cur) ctx.fill(); else { ctx.lineWidth = 1.5; ctx.stroke(); }
     }
@@ -93,6 +98,7 @@
   }
   function list(ctx, items, y, draw1) { for (const it of items) { if (y > H - 70) break; y = draw1(it, y); } return y; }
   const DETAILS = {
+    8: (ed) => (galleryOf(ed).slice(1)).map((a) => (ctx) => painting(ctx, a)),
     0: (ed) => {
       const d = ed.daily || SAMPLE.daily;
       return [
@@ -410,6 +416,99 @@
     });
   }
 
+  // ---- the home screen: a grid of apps, like a phone ----
+  function homeLayout() {
+    const cols = LAND ? 5 : 3, rows = LAND ? 3 : 5, top = LAND ? 34 : 40, bottom = H - (LAND ? 40 : 46);
+    const cw = (W - 2 * M) / cols, ch = (bottom - top) / rows, cells = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push({ x: Math.round(M + c * cw), y: Math.round(top + r * ch), w: Math.round(cw), h: Math.round(ch), page: GRID[r * cols + c] ?? -1 });
+    return cells;
+  }
+  function appIcon(ctx, page, cx, cy) {
+    ctx.save(); ctx.lineWidth = 2.5; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    const L = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(cx + x1, cy + y1); ctx.lineTo(cx + x2, cy + y2); ctx.stroke(); };
+    const box = (x, y, w, h) => ctx.strokeRect(cx + x, cy + y, w, h);
+    switch (page) {
+      case 0: box(-22, -18, 44, 36); ctx.fillRect(cx - 17, cy - 13, 34, 6); L(-16, 0, -2, 0); L(-16, 7, -2, 7); L(-16, 13, -2, 13); box(3, -1, 13, 14); break; // the paper
+      case 1: for (let k = 0; k < 3; k++) { box(-20, -16 + k * 12, 8, 8); L(-6, -12 + k * 12, 20, -12 + k * 12); } L(-18, -12, -16, -10); L(-16, -10, -12, -15); break; // work
+      case 2: ctx.beginPath(); ctx.arc(cx, cy, 20, 0, 7); ctx.stroke(); L(0, 0, 0, -12); L(0, 0, 9, 5); break; // clock
+      case 3: ctx.beginPath(); ctx.ellipse(cx - 10, cy + 12, 7, 5, -0.3, 0, 7); ctx.fill(); ctx.beginPath(); ctx.ellipse(cx + 12, cy + 7, 7, 5, -0.3, 0, 7); ctx.fill(); L(-4, 11, -4, -16); L(18, 6, 18, -21); L(-4, -16, 18, -21); L(-4, -9, 18, -14); break; // music
+      case 4: ctx.beginPath(); ctx.arc(cx, cy, 20, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, 13, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 7); ctx.fill(); break; // reach: the round clock
+      case 5: icon(ctx, "cloud", cx, cy + 2); break; // weather
+      case 6: ctx.beginPath(); for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4, r = k % 2 ? 7 : 20; ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); } ctx.closePath(); ctx.stroke(); break; // daily corner: a star
+      case 7: box(-22, -15, 44, 30); L(-22, -15, 0, 3); L(22, -15, 0, 3); break; // emails
+      case 8: box(-22, -17, 44, 34); box(-17, -12, 34, 24); L(-15, 9, -5, -2); L(-5, -2, 3, 6); L(3, 6, 8, 1); L(8, 1, 15, 9); break; // art: a frame
+      case 9: box(-14, -20, 28, 40); ctx.beginPath(); ctx.arc(cx, cy, 7, 0, 7); ctx.stroke(); break; // tarot
+      case 10: ctx.beginPath(); ctx.arc(cx, cy + 2, 17, 0, 7); ctx.stroke(); L(0, 2, 0, -8); L(-17, -16, -9, -22); L(17, -16, 9, -22); break; // alarm
+    }
+    ctx.restore();
+  }
+  function home(ctx, ed) {
+    ctx.font = `bold 14px ${SANS}`; ctx.fillText(ascii((ed.date || "").toUpperCase()), M, 24);
+    const cells = homeLayout();
+    cells.forEach((c, i) => {
+      if (c.page < 0) return;
+      const sel = !BOARD && ed.home_sel === i;
+      if (sel) { ctx.fillRect(c.x + 3, c.y + 3, c.w - 6, c.h - 6); ctx.fillStyle = "#fff"; ctx.strokeStyle = "#fff"; }
+      appIcon(ctx, c.page, c.x + c.w / 2, c.y + c.h / 2 - 12);
+      ctx.textAlign = "center"; ctx.font = `bold 16px ${SANS}`; ctx.fillText(PAGES[c.page], c.x + c.w / 2, c.y + c.h / 2 + 34); ctx.textAlign = "left";
+      if (sel) { ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; }
+    });
+  }
+  // ---- Weather: the day at a glance, then the next 24 hours ----
+  function weather(ctx, ed) {
+    const wx = ed.weather;
+    head(ctx, "Weather", ascii((wx?.place || "Prince George").toUpperCase()));
+    if (!wx?.hourly) { ctx.font = `italic 20px ${SERIF}`; ctx.fillText("No forecast in today's paper.", M, 140); if (!BOARD) sample(ctx, W - M, 34); return; }
+    const now = strip({ ...wx, hours: 1 }).hours[0] || {}, u = wx.units === "F" ? "F" : "C";
+    const sky = { sun: "Clear", night: "Clear night", cloud: "Cloudy", rain: "Rain", snow: "Snow", sunrise: "Clear" }[now.icon] || "";
+    const top = LAND ? 100 : 118;
+    ctx.font = `bold ${LAND ? 84 : 96}px ${SERIF}`; ctx.fillText(`${now.temp ?? "--"}°`, M - 4, top + (LAND ? 74 : 86));
+    const tx = LAND ? 250 : 250;
+    icon(ctx, now.icon || "cloud", tx + 24, top + 28);
+    ctx.font = `bold 22px ${SERIF}`; ctx.fillText(sky, tx + 60, top + 36);
+    ctx.font = `17px ${SANS}`; ctx.fillText(`High ${wx.hi}°   Low ${wx.lo}°`, tx, top + 66);
+    const t12 = (x) => x ? new Date(x + ":00-07:00").toLocaleTimeString("en-US", { timeZone: "America/Vancouver", hour: "numeric", minute: "2-digit" }) : "";
+    if (LAND) ctx.fillText(`Sunrise ${t12(wx.sunrise?.[0])}   Sunset ${t12(wx.sunset?.[0])}`, tx, top + 90);
+    else { ctx.fillText(`Sunrise ${t12(wx.sunrise?.[0])}`, tx, top + 90); ctx.fillText(`Sunset ${t12(wx.sunset?.[0])}`, tx, top + 114); }
+    const hrs = strip({ ...wx, hours: 12 }).hours, perRow = 6, y0 = top + (LAND ? 120 : 170);
+    rule(ctx, y0 - 22);
+    const cw = (W - 2 * M) / perRow;
+    ctx.textAlign = "center";
+    hrs.forEach((h, i) => {
+      const cx = M + cw * (i % perRow) + cw / 2, yy = y0 + Math.floor(i / perRow) * (LAND ? 104 : 128);
+      if (LAND && i >= perRow) return; // lying down: one row
+      ctx.font = `bold 15px ${SANS}`; ctx.fillText(h.t, cx, yy);
+      icon(ctx, h.icon, cx, yy + 28);
+      if (h.pop) { ctx.font = `bold 12px ${SANS}`; ctx.fillText(h.pop + "%", cx, yy + 60); }
+      ctx.font = h.temp == null ? `bold 14px ${SANS}` : `bold 21px ${SERIF}`;
+      ctx.fillText(h.temp == null ? "Sunrise" : `${h.temp}°`, cx, yy + 86);
+    });
+    ctx.textAlign = "left";
+    const dy = y0 + (LAND ? 112 : 262);
+    rule(ctx, dy - 18);
+    ctx.font = `italic ${LAND ? 19 : 22}px ${SERIF}`; para(ctx, ascii(wx.dress || ""), M, dy + 10, W - 2 * M, 4, LAND ? 25 : 30);
+  }
+  // ---- Daily corner and Emails: the paper's full versions, as apps ----
+  function dailyApp(ctx, ed) { DETAILS[0](ed)[1](ctx); }
+  function emailsApp(ctx, ed) { DETAILS[1](ed.light ? { ...ed, light: false } : ed)[0](ctx); }
+  // ---- View art: a few paintings, one a page, as big as the page allows ----
+  function galleryOf(ed) { return ed.gallery && ed.gallery.length ? ed.gallery : ed.daily?.art ? [{ title: ed.daily.title, text: ed.daily.text, art: ed.daily.art }] : [{ title: "The Great Wave off Kanagawa", text: "Katsushika Hokusai, c. 1831", art: null, sample: true }]; }
+  function painting(ctx, a) {
+    const img = a.art ? artCache.get(a.art) : null;
+    const maxW = W - 2 * M, maxH = H - (LAND ? 120 : 190), top = LAND ? 20 : 40;
+    let w = maxW, h = img ? maxW * img.height / img.width : maxW * 0.7;
+    if (h > maxH) { h = maxH; w = img ? h * img.width / img.height : maxW; }
+    const x = (W - w) / 2;
+    pics.push({ box: [x, top, w, h], img, contain: true });
+    ctx.lineWidth = 1; ctx.strokeRect(x - 0.5, top - 0.5, w + 1, h + 1);
+    ctx.textAlign = "center";
+    ctx.font = `bold italic 22px ${SERIF}`; ctx.fillText(wrap(ctx, ascii(a.title), W - 2 * M, 1)[0] || "", W / 2, top + h + 34);
+    ctx.font = `16px ${SANS}`; ctx.fillText(wrap(ctx, ascii(a.text || ""), W - 2 * M, 1)[0] || "", W / 2, top + h + 58);
+    ctx.textAlign = "left";
+    if (a.sample && !BOARD) sample(ctx, W - M, 30);
+  }
+  function artApp(ctx, ed) { painting(ctx, galleryOf(ed)[0]); }
+
   // ---- page 5: Reach. Pictures people send from joban.me (once Joban approves them) ----
   let REACH;
   const reachLayout = () => (REACH = LAND
@@ -574,8 +673,8 @@
     ed = ed || {};
     pics = [];
     const views = DETAILS[page] ? DETAILS[page](ed) : null;
-    if (sub != null && views) { sub = Math.min(sub, views.length - 1); views[sub](ctx); footer(ctx, page, sub, views.length); }
-    else { (LAND ? [paperL, workL, nowL, music, reach] : [paper, work, now, music, reach])[page](ctx, ed); footer(ctx, page); }
+    if (sub != null && views) { sub = Math.min(sub, views.length - 1); views[sub](ctx); footer(ctx, page, sub); }
+    else { ({ 0: LAND ? paperL : paper, 1: LAND ? workL : work, 2: LAND ? nowL : now, 3: music, 4: reach, 5: weather, 6: dailyApp, 7: emailsApp, 8: artApp, 11: home }[page] || home)(ctx, ed); footer(ctx, page); }
     for (const { box: [x, y, w, h], img, contain } of pics) {
       if (!img) { sampleArt(ctx, [x, y, w, h]); continue; }
       if (contain) { ctx.drawImage(img, x, y, w, h); continue; } // the whole picture
@@ -605,7 +704,7 @@
   ].map((f) => document.fonts.load(f))).catch(() => {}) : Promise.resolve();
   // the e-ink full refresh: a black flash, then the new page
   function refresh(canvas, ed, page, flash, sub) {
-    for (const url of [ed && ed.daily && ed.daily.art, ed && ed.playing && ed.playing.art]) loadArt(url, () => draw(canvas, ed, page, sub));
+    for (const url of [ed && ed.daily && ed.daily.art, ed && ed.playing && ed.playing.art, ...((ed && ed.gallery) || []).map((a) => a.art)]) loadArt(url, () => draw(canvas, ed, page, sub));
     if (!flash) { draw(canvas, ed, page, sub); fontsReady.then(() => draw(canvas, ed, page, sub)); return; }
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
@@ -676,5 +775,5 @@
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[((y + y0) * 160 + x + x0) * 4] < 190) bytes[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
       return { adv, w, h, ox: x0 - 20, oy: y0 - 120, bits: btoa(String.fromCharCode(...bytes)) };
   }
-  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, reachKit, fontsReady: () => fontsReady };
+  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, reachKit, HOME, BUILT, GRID, homeLayout: (o) => { orient(o); return homeLayout(); }, fontsReady: () => fontsReady };
 })();

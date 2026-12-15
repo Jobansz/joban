@@ -6,7 +6,9 @@
 //   - draws the Music page itself from what Spotify is playing: album art, time bar, song
 //     (press = like, press twice = next song, hold = previous song; turning still changes page),
 //   - stands up (480 x 800) or lies down (800 x 480), as the Lounge says,
-//   - shows pictures people sent from joban.me/reach once Joban approves them (press = next picture),
+//   - shows pictures people sent from joban.me/reach once Joban approves them,
+//   - opens on a home screen of apps, like a phone: turn moves the highlight, press opens,
+//     hold the wheel anywhere to go back home; inside an app, turning browses it,
 //   - turns pages with the side wheel (turn = page, press = read in full / back),
 //   - rings the alarm through the speaker (press = snooze, turn = stop),
 //   - and updates itself over Wi-Fi when a new version is published on joban.me.
@@ -34,7 +36,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 12
+#define FW_VERSION 13
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -59,10 +61,12 @@ int PW = 480, PH = 800;                  // the page: standing up, or 800 x 480 
 bool landscape = false;
 const size_t G2 = 96000, BW = 48000;     // bytes: a 4-grey page, a black/white page
 struct View { int page, sub; bool grey; String file, sha; uint8_t *data; };
-View views[24]; int nViews = 0;
+View views[32]; int nViews = 0;
+const int HOME = 11;
+struct Cell { int x, y, w, h, page; }; Cell cells[20]; int nCells = 0, homeSel = 0;
 String editionId = "", lastPaper = "";
 uint8_t *bw = nullptr, *bwBefore = nullptr, *scratch = nullptr;
-int curPage = 0, curSub = -1;             // sub -1 = the page itself
+int curPage = HOME, curSub = -1;             // sub -1 = the page itself
 bool flip = false;
 
 // the clock's letters, drawn in the paper's font by Bernard's side
@@ -179,6 +183,23 @@ void statusInto2bpp(uint8_t *g2) {
     uint8_t lvl = (bw[Y * 100 + (X >> 3)] & (0x80 >> (X & 7))) ? 3 : 0;
     g2[i >> 2] = (g2[i >> 2] & ~(0xC0 >> (2 * (i & 3)))) | (lvl << (6 - 2 * (i & 3)));
   }
+}
+
+// the home screen's highlight: the chosen square turned inside out (black, with the icon in white)
+void invertCell(int i) {
+  if (i < 0 || i >= nCells) return;
+  const Cell &c = cells[i];
+  for (int y = c.y + 3; y < c.y + c.h - 3; y++) for (int x = c.x + 3; x < c.x + c.w - 3; x++) {
+    int X, Y; mapXY(x, y, X, Y); bw[Y * 100 + (X >> 3)] ^= 0x80 >> (X & 7);
+  }
+}
+void moveHome(int d) {
+  int next = homeSel;
+  for (int k = 0; k < nCells; k++) { next = (next + d + nCells) % nCells; if (cells[next].page >= 0) break; }
+  if (next == homeSel) return;
+  memcpy(scratch, bw, BW);
+  invertCell(homeSel); invertCell(next); homeSel = next;
+  EPD_3IN97_PartialFull(bw, scratch);
 }
 
 // ================================================================ the clock
@@ -365,6 +386,7 @@ void show() {
       }
     }
     drawStatus();
+    if (curPage == HOME) invertCell(homeSel);
     if (curPage == 2 && curSub == -1) {
       if (haveGlyphs && timeKnown()) { struct tm t; getLocalTime(&t); drawClock(t); lastClockMin = t.tm_hour * 60 + t.tm_min; }
     }
@@ -573,7 +595,7 @@ bool poll() {
   { const char *sn = s["chime"]["sound"] | "bells"; chosenSound = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
   volume = s["chime"]["volume"] | 6; fadeIn = s["chime"]["fade_in_seconds"] | 30;
   JsonObject b = s["board"];
-  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 4);
+  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = b["start_page"] | HOME; if (!(startPage == HOME || (startPage >= 0 && startPage <= 8))) startPage = HOME;
   nightOn = b["night_on"] | false; nightFrom = hm(b["night_from"] | "23:30"); nightTo = hm(b["night_to"] | "06:30");
   bool newFlip = b["flip"] | false;
 
@@ -584,15 +606,18 @@ bool poll() {
 
   JsonObject ed = d["edition"];
   if (ed.isNull()) return true;
+  nCells = 0;
+  for (JsonObject c : ed["home"].as<JsonArray>()) { if (nCells >= 20) break; cells[nCells++] = { c["x"] | 0, c["y"] | 0, c["w"] | 0, c["h"] | 0, c["page"] | -1 }; }
+  if (homeSel >= nCells || (nCells && cells[homeSel].page < 0)) homeSel = 0;
   String id = ed["id"] | "";
   if (id == editionId && newFlip == flip) return true;
   bool land = !strcmp(ed["orientation"] | "portrait", "landscape");
   if (land != landscape) { landscape = land; PW = land ? 800 : 480; PH = land ? 480 : 800; haveKit = false; haveGlyphs = false; }
   if (!haveGlyphs || id != editionId) { fetchGlyphs(); fetchKit(); fetchReachKit(); }
   // download the pages that changed, into fresh buffers, then swap them in
-  View next[24]; int n = 0;
+  View next[32]; int n = 0;
   for (JsonObject v : ed["views"].as<JsonArray>()) {
-    if (n >= 24) break;
+    if (n >= 32) break;
     View &w = next[n]; w.page = v["page"]; w.sub = v["sub"].isNull() ? -1 : (int)v["sub"]; w.grey = v["grey"]; w.file = (const char *)v["file"]; w.sha = (const char *)v["sha"]; w.data = nullptr;
     for (int i = 0; i < nViews; i++) if (views[i].sha == w.sha && views[i].data) { w.data = views[i].data; views[i].data = nullptr; }
     if (!w.data) {
@@ -721,34 +746,39 @@ void checkAlarm() {
 
 // ================================================================ the wheel
 int keyNow() { return !digitalRead(KEY_UP) ? 1 : !digitalRead(KEY_DOWN) ? 2 : !digitalRead(KEY_PRESS) ? 3 : 0; }
-void onKey(int k);
+bool onKey(int k);
 // 1 up, 2 down, 3 press, 4 hold, 5 press twice
-bool musicOn() { return curPage == 3 && curSub == -1 && shownActive; }
 void act(int k) {
   bool was = ringing || snoozeUntil || previewing;
   if (was) { onKey(k >= 3 ? 3 : k); return; }
-  if (!musicOn() && k >= 4) k = 3;                 // elsewhere, hold or press twice = a press
-  if (curPage == 4 && curSub == -1 && k == 3 && nPics < 2) return;   // only one picture: nothing to flip to
-  bool quiet = musicOn() && k >= 3;                // these redraw the music page themselves
-  onKey(k);
-  if (!quiet) pending = true;
-}
-void onKey(int k) {
   lastInput = millis();
-  if (previewing) { stopRinging(); return; }
-  if (ringing) { if (k == 3) { stopRinging(); snoozeUntil = millis() + snoozeMin * 60000UL; } else stopRinging(); return; }
-  if (snoozeUntil && k != 3) { snoozeUntil = 0; return; }   // turning during a snooze switches the alarm off for today
-  // music on: press likes, press twice skips ahead, hold goes back a song (turning still changes page)
-  if (curPage == 3 && curSub == -1 && shownActive && k >= 3) {
-    if (k == 3) { songLiked = !songLiked; refreshMusic(); post("/board/like?id=" + songId + "&on=" + (songLiked ? "1" : "0")); }
-    else { post(String("/board/skip?dir=") + (k == 5 ? "next" : "previous")); delay(700); pollPlaying(); refreshMusic(); }
+  if (k == 4) { if (curPage != HOME) { curPage = HOME; curSub = -1; pending = true; } return; }   // hold: home
+  if (curPage == HOME) {
+    if (k == 3) { int pg = homeSel < nCells ? cells[homeSel].page : -1; if (pg >= 0) { curPage = pg; curSub = -1; pending = true; } }
+    else moveHome(k == 2 ? 1 : -1);
     return;
   }
-  if (curPage == 4 && curSub == -1 && k >= 3) { if (nPics) picIdx = (picIdx + 1) % nPics; return; }
+  if (onKey(k)) pending = true;
+}
+bool onKey(int k) {                                   // true when the page needs drawing again
+  lastInput = millis();
+  if (previewing) { stopRinging(); return false; }
+  if (ringing) { if (k == 3) { stopRinging(); snoozeUntil = millis() + snoozeMin * 60000UL; } else stopRinging(); return false; }
+  if (snoozeUntil && k != 3) { snoozeUntil = 0; return false; }   // turning during a snooze switches the alarm off for today
+  // Spotify: turn skips (forward or back), press likes; each redraws without a flash
+  if (curPage == 3 && curSub == -1 && shownActive) {
+    if (k == 3) { songLiked = !songLiked; refreshMusic(); post("/board/like?id=" + songId + "&on=" + (songLiked ? "1" : "0")); }
+    else { post(String("/board/skip?dir=") + (k == 2 ? "next" : "previous")); delay(700); pollPlaying(); refreshMusic(); }
+    return false;
+  }
+  // Reach: turn (or press) for the next picture
+  if (curPage == 4 && curSub == -1) { if (nPics < 2) return false; picIdx = (picIdx + (k == 1 ? nPics - 1 : 1)) % nPics; return true; }
+  // apps with more to see (the paper's full story, the work lists, the paintings): turning walks through them
   int n = detailCount(curPage);
-  if (k == 3) { if (curSub == -1 && n > 0) curSub = 0; else curSub = -1; }
-  else if (curSub >= 0) curSub = (curSub + (k == 2 ? 1 : n - 1)) % n;
-  else { curPage = (curPage + (k == 2 ? 1 : 4)) % 5; }
+  if (!n || k == 3) return false;
+  int at = curSub + 1, next = (at + (k == 2 ? 1 : n)) % (n + 1);
+  curSub = next - 1;
+  return true;
 }
 
 // ================================================================ start
@@ -810,17 +840,8 @@ void loop() {
     held = k; lastKeyAt = millis(); holdFired = false;
     if (k != 3) act(k);
   }
-  if (held == 3 && k == 3 && !holdFired && millis() - lastKeyAt > 900) { holdFired = true; firstPressAt = 0; act(4); }
-  if (!k && held) {
-    if (held == 3 && !holdFired) {
-      // on the music page a press waits a moment, in case a second one is coming
-      if (!musicOn() || ringing || previewing) act(3);
-      else if (firstPressAt && millis() - firstPressAt < 450) { firstPressAt = 0; act(5); }
-      else firstPressAt = millis();
-    }
-    held = 0;
-  }
-  if (firstPressAt && !held && millis() - firstPressAt > 450) { firstPressAt = 0; act(3); }
+  if (held == 3 && k == 3 && !holdFired && millis() - lastKeyAt > 900) { holdFired = true; act(4); }
+  if (!k && held) { if (held == 3 && !holdFired) act(3); held = 0; }
   if (pending && millis() - lastKeyAt > 350) { pending = false; show(); }
 
   checkAlarm();
