@@ -119,7 +119,7 @@
   <!-- a picture for the e-ink board on his desk -->
   <section class="ask pic">
     <h2>Send a picture</h2>
-    <p class="sub" style="margin:0 auto 14px">It goes on the e-ink screen on Joban's desk, in black, white and two greys. He sees it once he's okayed it.</p>
+    <p class="sub" style="margin:0 auto 14px">It goes straight onto the e-ink screen on Joban's desk, in black, white and two greys.</p>
     <label class="pick" id="pickLbl"><input type="file" id="picFile" accept="image/*" hidden><span>Choose a photo</span></label>
     <p class="note ok" id="picDone"></p>
     <div class="picwrap" id="picWrap" hidden>
@@ -457,7 +457,7 @@ $("form").addEventListener("submit", async (e) => {
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Couldn't send. Try again.");
       $("picWrap").hidden = true; img = null; packed = null; $("picFile").value = ""; $("picNote").textContent = "";
-      $("picDone").textContent = "Sent. It'll be on his desk once he's seen it.";
+      $("picDone").textContent = "Sent. It's on his desk now.";
       $("pickLbl").querySelector("span").textContent = "Send another";
     } catch (err) { $("picNote").textContent = err.message; }
     $("picSend").disabled = false;
