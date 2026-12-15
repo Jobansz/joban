@@ -33,7 +33,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 10
+#define FW_VERSION 11
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -134,7 +134,7 @@ void message(const char *title, const char *l1, const char *l2 = "", const char 
 // ================================================================ battery and the status line
 // the power chip (AXP2101-style, at 0x34 on the same I2C as the speaker): charge %, charging, battery present
 #define PMU 0x34
-int lastStatusMin = -1, lastStatusPct = -2;
+int lastStatusMin = -1, lastStatusPct = -2, statusTicks = 0;
 void drawGlyph(const Glyph &g, int penX, int base);
 bool timeKnown();
 int batPct = -1; bool batCharging = false; uint32_t lastBatRead = 0;
@@ -209,6 +209,7 @@ void tickClock(bool force) {
   lastClockMin = m;
   memcpy(scratch, bw, BW);
   drawClock(t); drawStatus();
+  if (partials % 10 == 9) memset(scratch, 0xFF, BW);   // re-darken everything now and then
   if (++partials >= 30) { partials = 0; EPD_3IN97_ShowBW(bw); }   // a full refresh now and then clears the ghosting
   else EPD_3IN97_PartialFull(bw, scratch);
 }
@@ -333,6 +334,9 @@ void refreshMusic() {
   // changed (the bar and its times) actually flip, so nothing else blinks
   memcpy(scratch, bw, BW);
   drawBar(); drawStatus();
+  // pixels a partial redraw doesn't change slowly fade; every 20 ticks, say the page "was" all white,
+  // so every black pixel (the cover, the text) is driven black again, still without a flash
+  if (++barTicks % 20 == 0) memset(scratch, 0xFF, BW);
   uint32_t t0 = millis();
   EPD_3IN97_PartialFull(bw, scratch);
   lastRefreshMs = millis() - t0; barTickCount++;
@@ -345,6 +349,7 @@ void tickStatus() {
   if ((int)(time(nullptr) / 60) == lastStatusMin && batPct == lastStatusPct) return;
   memcpy(scratch, bw, BW);
   drawStatus();
+  if (++statusTicks % 10 == 0) memset(scratch, 0xFF, BW);   // re-darken everything now and then
   EPD_3IN97_PartialFull(bw, scratch);
 }
 
