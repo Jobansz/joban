@@ -9,7 +9,7 @@
   function orient(o) { LAND = o === "landscape"; W = LAND ? 800 : 480; H = LAND ? 480 : 800; }
   // Literata was drawn for e-readers; Atkinson Hyperlegible for legibility at small sizes.
   const SERIF = 'Literata, Georgia, serif', SANS = '"Atkinson Hyperlegible", Arial, sans-serif';
-  const PAGES = ["The paper", "Today's work", "Right now", "Music"];
+  const PAGES = ["The paper", "Today's work", "Right now", "Music", "Reach"];
 
   const SAMPLE = {
     shift: { where: "Timberline", time: "10:00 AM - 6:00 PM" },
@@ -60,7 +60,7 @@
     const music = page === 3 && (ed0.playing || !BOARD), beside = LAND && music && sub == null; // beside the album
     const x0 = beside ? 504 : M, y = H - (LAND ? 36 : 40);
     rule(ctx, y, 1, x0);
-    let t = sub != null ? "Turn: next  -  Press: back" : music ? "Turn: page  -  Press: like  -  Twice: skip  -  Hold: back" : page >= 2 ? "Turn: page" : "Turn: page  -  Press: read in full";
+    let t = sub != null ? "Turn: next  -  Press: back" : page === 4 ? (ed0.reach || !BOARD ? "Turn: page  -  Press: next picture" : "Turn: page") : music ? "Turn: page  -  Press: like  -  Twice: skip  -  Hold: back" : page >= 2 ? "Turn: page" : "Turn: page  -  Press: read in full";
     if (beside) t = "Press: like  -  Twice: skip  -  Hold: back";
     let z = 14; ctx.font = `${z}px ${SANS}`;
     const room = W - M - x0 - (beside ? 0 : 90);
@@ -410,6 +410,46 @@
     });
   }
 
+  // ---- page 5: Reach. Pictures people send from joban.me (once Joban approves them) ----
+  let REACH;
+  const reachLayout = () => (REACH = LAND
+    ? { pic: [22, 28, 400], head: 84, cx: 444 + (W - M - 444) / 2, name: 150, lh: 26, max: W - M - 444 - 10, cap: 184 }
+    : { pic: [20, 96, 440], head: 56, cx: W / 2, name: 590, lh: 26, max: W - 2 * M, cap: 624 });
+  function reach(ctx, ed) {
+    reachLayout();
+    const r = ed.reach || (BOARD ? null : { name: "Sam", caption: "Saw this and thought of you", sample: true });
+    const [px, py, S] = REACH.pic;
+    if (LAND) { ctx.font = `bold 34px ${SERIF}`; ctx.textAlign = "center"; ctx.fillText("Reach", REACH.cx, REACH.head); ctx.textAlign = "left"; rule(ctx, REACH.head + 14, 2, 444); }
+    else { ctx.font = `bold 36px ${SERIF}`; ctx.fillText("Reach", M, REACH.head); rule(ctx, 72, 3); rule(ctx, 78); }
+    if (!r) {
+      ctx.textAlign = "center";
+      ctx.font = `bold italic 28px ${SERIF}`; ctx.fillText("No pictures yet.", REACH.cx, LAND ? 230 : 330);
+      ctx.font = `16px ${SANS}`; wrap(ctx, "When someone sends one from joban.me and you approve it, it shows up here.", LAND ? REACH.max : W - 2 * M - 40, 3)
+        .forEach((l, i) => ctx.fillText(l, REACH.cx, (LAND ? 266 : 366) + i * 22));
+      ctx.textAlign = "left";
+      return;
+    }
+    ctx.lineWidth = 1; ctx.strokeRect(px - 0.5, py - 0.5, S + 1, S + 1);
+    if (r.src) pics.push({ box: [px, py, S, S], img: r.img || null });
+    else if (r.sample) pics.push({ box: [px, py, S, S], img: null });
+    if (r.sample && !BOARD) sample(ctx, W - M, LAND ? 30 : 30);
+    ctx.textAlign = "center";
+    ctx.font = `bold 30px ${SERIF}`; ctx.fillText(wrap(ctx, "From " + ascii(r.name), REACH.max, 1)[0] || "", REACH.cx, REACH.name);
+    ctx.font = `20px ${SANS}`; wrap(ctx, ascii(r.caption || ""), REACH.max, LAND ? 8 : 3).forEach((l, i) => ctx.fillText(l, REACH.cx, REACH.cap + i * REACH.lh));
+    ctx.textAlign = "left";
+  }
+  // the Reach page's frame and where things go, for the board to fill in itself
+  function reachKit(o) {
+    const c = document.createElement("canvas");
+    draw(c, { board_render: true, orientation: o, reach: { name: "", caption: "" } }, 4, null);
+    const ctx = c.getContext("2d"), [px, py, S] = REACH.pic;
+    ctx.fillStyle = "#fff"; // no name or caption here: the board writes them
+    if (LAND) ctx.fillRect(444, REACH.name - 34, W - M - 444, H - 44 - (REACH.name - 34));
+    else ctx.fillRect(0, REACH.name - 34, W, H - 44 - (REACH.name - 34));
+    ctx.fillRect(px, py, S, S);
+    return { w: W, h: H, pic: REACH.pic, frame: bits(ctx, 0, 0, W, H), cx: REACH.cx, name: REACH.name, cap: REACH.cap, lh: REACH.lh, max: REACH.max, lines: LAND ? 8 : 3 };
+  }
+
   // ---- page 4: music. The album takes the whole top of the page; turn = skip, press = like, hold = back to the paper ----
   // where things go on the Music page; artist and heart follow the title's last line
   let MUSIC;
@@ -535,7 +575,7 @@
     pics = [];
     const views = DETAILS[page] ? DETAILS[page](ed) : null;
     if (sub != null && views) { sub = Math.min(sub, views.length - 1); views[sub](ctx); footer(ctx, page, sub, views.length); }
-    else { (LAND ? [paperL, workL, nowL, music] : [paper, work, now, music])[page](ctx, ed); footer(ctx, page); }
+    else { (LAND ? [paperL, workL, nowL, music, reach] : [paper, work, now, music, reach])[page](ctx, ed); footer(ctx, page); }
     for (const { box: [x, y, w, h], img, contain } of pics) {
       if (!img) { sampleArt(ctx, [x, y, w, h]); continue; }
       if (contain) { ctx.drawImage(img, x, y, w, h); continue; } // the whole picture
@@ -636,5 +676,5 @@
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[((y + y0) * 160 + x + x0) * 4] < 190) bytes[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
       return { adv, w, h, ox: x0 - 20, oy: y0 - 120, bits: btoa(String.fromCharCode(...bytes)) };
   }
-  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, fontsReady: () => fontsReady };
+  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, reachKit, fontsReady: () => fontsReady };
 })();

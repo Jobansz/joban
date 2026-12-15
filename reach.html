@@ -74,6 +74,10 @@
   .reply .his { font-size: 16px; margin-top: 4px; line-height: 1.45; }
   .ask { width: 100%; max-width: 380px; margin-top: 44px; padding-top: 28px; border-top: 1px solid var(--line); text-align: center; }
   .ask h2 { font-size: 18px; font-weight: 600; }
+  .pick { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 11px 22px; cursor: pointer; font-size: 15px; }
+  .picwrap { margin-top: 16px; }
+  #picPrev { width: 100%; max-width: 300px; aspect-ratio: 1; display: block; margin: 0 auto; background: #e9e7e1; border-radius: 6px; touch-action: none; cursor: grab; image-rendering: pixelated; }
+  .hint { font-size: 13px; color: var(--muted); margin: 8px 0 4px; }
   .ask form { margin-top: 0; }
   .convo { display: grid; gap: 10px; margin-bottom: 12px; text-align: left; }
   .convo p { line-height: 1.45; font-size: 15px; max-width: 88%; }
@@ -111,6 +115,24 @@
 
   <!-- replies to notes this browser left -->
   <section class="replies" id="replies" hidden></section>
+
+  <!-- a picture for the e-ink board on his desk -->
+  <section class="ask pic">
+    <h2>Send a picture</h2>
+    <p class="sub" style="margin:0 auto 14px">It goes on the e-ink screen on Joban's desk, in black, white and two greys. He sees it once he's okayed it.</p>
+    <label class="pick" id="pickLbl"><input type="file" id="picFile" accept="image/*" hidden><span>Choose a photo</span></label>
+    <p class="note ok" id="picDone"></p>
+    <div class="picwrap" id="picWrap" hidden>
+      <canvas id="picPrev" width="440" height="440" aria-label="How it will look on his screen"></canvas>
+      <p class="hint">This is how it'll look. Drag to move it, pinch or scroll to zoom.</p>
+      <form id="picForm" autocomplete="off">
+        <input id="picName" maxlength="20" placeholder="Your name (optional)">
+        <input id="picCap" maxlength="80" placeholder="Say something about it (optional)">
+        <input class="hp" id="picWebsite" tabindex="-1" aria-hidden="true" placeholder="Leave empty">
+        <div class="row"><span class="count" id="picNote"></span><button id="picSend" type="submit">Send picture</button></div>
+      </form>
+    </div>
+  </section>
 
   <!-- guestbook: ask Bernard about Joban -->
   <section class="ask">
@@ -375,6 +397,72 @@ $("form").addEventListener("submit", async (e) => {
     updateCount();
   }
 });
+
+// ---------- a picture for the board: crop square, turn into the screen's 4 greys, send ----------
+(() => {
+  const S = 440, cv = $("picPrev"), ctx = cv.getContext("2d");
+  let img = null, zoom = 1, ox = 0, oy = 0, packed = null;
+  const greys = [0, 85, 170, 255];
+  function render() {
+    if (!img) return;
+    const base = Math.max(S / img.width, S / img.height), sc = base * zoom;
+    const w = img.width * sc, h = img.height * sc;
+    ox = Math.min(0, Math.max(S - w, ox)); oy = Math.min(0, Math.max(S - h, oy));
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, S, S);
+    ctx.drawImage(img, ox, oy, w, h);
+    // grey, a touch more contrast (e-ink is flat), then Floyd-Steinberg down to 4 levels
+    const d = ctx.getImageData(0, 0, S, S), px = d.data, g = new Float32Array(S * S);
+    for (let i = 0; i < S * S; i++) g[i] = Math.min(255, Math.max(0, ((0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2]) - 128) * 1.15 + 128));
+    packed = new Uint8Array(S * S / 4);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const i = y * S + x, v = g[i], lvl = Math.max(0, Math.min(3, Math.round(v / 85))), e = v - greys[lvl];
+      packed[i >> 2] |= lvl << (6 - 2 * (i & 3));
+      px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = greys[lvl] * 0.9 + 20; // paper-ish, like the real screen
+      if (x + 1 < S) g[i + 1] += e * 7 / 16;
+      if (y + 1 < S) { if (x) g[i + S - 1] += e * 3 / 16; g[i + S] += e * 5 / 16; if (x + 1 < S) g[i + S + 1] += e / 16; }
+    }
+    ctx.putImageData(d, 0, 0);
+  }
+  $("picFile").addEventListener("change", async () => {
+    const f = $("picFile").files[0]; if (!f) return;
+    try { img = await createImageBitmap(f); } catch { $("picNote").textContent = "Couldn't open that photo."; return; }
+    zoom = 1; $("picDone").textContent = "";
+    const base = Math.max(S / img.width, S / img.height); ox = (S - img.width * base) / 2; oy = (S - img.height * base) / 2;
+    $("picWrap").hidden = false; $("pickLbl").querySelector("span").textContent = "Choose a different photo";
+    render();
+  });
+  // drag to move, wheel or pinch to zoom
+  let drag = null, pinch = null;
+  const scale = () => cv.width / cv.getBoundingClientRect().width;
+  cv.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY }; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener("pointermove", (e) => { if (!drag || pinch) return; ox += (e.clientX - drag.x) * scale(); oy += (e.clientY - drag.y) * scale(); drag = { x: e.clientX, y: e.clientY }; render(); });
+  cv.addEventListener("pointerup", () => (drag = null));
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08)); }, { passive: false });
+  cv.addEventListener("touchstart", (e) => { if (e.touches.length === 2) pinch = { d: dist(e), z: zoom }; }, { passive: true });
+  cv.addEventListener("touchmove", (e) => { if (pinch && e.touches.length === 2) { e.preventDefault(); zoomAt(pinch.z * dist(e) / pinch.d); } }, { passive: false });
+  cv.addEventListener("touchend", () => (pinch = null));
+  const dist = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  function zoomAt(z) {
+    const nz = Math.max(1, Math.min(4, z)), c = S / 2;
+    ox = c - (c - ox) * nz / zoom; oy = c - (c - oy) * nz / zoom; zoom = nz; render();
+  }
+  $("picForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!packed) return;
+    $("picSend").disabled = true; $("picNote").textContent = "Sending…"; $("picNote").className = "count";
+    try {
+      let b = ""; for (let i = 0; i < packed.length; i += 8192) b += String.fromCharCode(...packed.subarray(i, i + 8192));
+      const r = await fetch(API + "/picture", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: $("picName").value, caption: $("picCap").value, website: $("picWebsite").value, data: btoa(b) }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Couldn't send. Try again.");
+      $("picWrap").hidden = true; img = null; packed = null; $("picFile").value = ""; $("picNote").textContent = "";
+      $("picDone").textContent = "Sent. It'll be on his desk once he's seen it.";
+      $("pickLbl").querySelector("span").textContent = "Send another";
+    } catch (err) { $("picNote").textContent = err.message; }
+    $("picSend").disabled = false;
+  });
+})();
 
 // ---------- replies: this browser remembers the notes it left ----------
 function sentList() { try { return JSON.parse(localStorage.getItem("reachSent") || "[]"); } catch { return []; } }

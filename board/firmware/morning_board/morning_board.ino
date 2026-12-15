@@ -6,6 +6,7 @@
 //   - draws the Music page itself from what Spotify is playing: album art, time bar, song
 //     (press = like, press twice = next song, hold = previous song; turning still changes page),
 //   - stands up (480 x 800) or lies down (800 x 480), as the Lounge says,
+//   - shows pictures people sent from joban.me/reach once Joban approves them (press = next picture),
 //   - turns pages with the side wheel (turn = page, press = read in full / back),
 //   - rings the alarm through the speaker (press = snooze, turn = stop),
 //   - and updates itself over Wi-Fi when a new version is published on joban.me.
@@ -33,7 +34,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 11
+#define FW_VERSION 12
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -59,7 +60,7 @@ bool landscape = false;
 const size_t G2 = 96000, BW = 48000;     // bytes: a 4-grey page, a black/white page
 struct View { int page, sub; bool grey; String file, sha; uint8_t *data; };
 View views[24]; int nViews = 0;
-String editionId = "";
+String editionId = "", lastPaper = "";
 uint8_t *bw = nullptr, *bwBefore = nullptr, *scratch = nullptr;
 int curPage = 0, curSub = -1;             // sub -1 = the page itself
 bool flip = false;
@@ -273,7 +274,72 @@ int detailCount(int page) { int n = 0; for (int i = 0; i < nViews; i++) if (view
 View *findView(int page, int sub) { for (int i = 0; i < nViews; i++) if (views[i].page == page && views[i].sub == sub && views[i].data) return &views[i]; return nullptr; }
 void pollPlaying();
 void post(const String &path);
+// ---------- the Reach page: approved pictures, newest first ----------
+struct Pic { String id, name, caption; };
+Pic pics[20]; int nPics = 0, picIdx = 0; String picLoaded = ""; uint8_t *picData = nullptr; uint32_t lastPicPoll = 0;
+uint8_t *reachFrame = nullptr; int rPicX, rPicY, rPicS, rCx, rName, rCap, rLh, rMax, rLines; bool haveReachKit = false, reachShown = false;
+bool get(const String &path, HTTPClient &http);
+bool readAll(HTTPClient &http, uint8_t *dst, size_t want);
+uint8_t *b64(const char *in, size_t &n);
+bool fetchReachKit() {
+  HTTPClient http; if (!get("/board/kit?which=reach", http)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  JsonDocument d; DeserializationError e = deserializeJson(d, http.getString()); http.end();
+  if (e || (int)(d["w"] | 0) != PW || (int)(d["h"] | 0) != PH) return false;
+  size_t n; free(reachFrame); reachFrame = b64(d["frame"]["bits"] | "", n);
+  rPicX = d["pic"][0]; rPicY = d["pic"][1]; rPicS = d["pic"][2]; rCx = d["cx"]; rName = d["name"]; rCap = d["cap"]; rLh = d["lh"]; rMax = d["max"]; rLines = d["lines"] | 3;
+  return haveReachKit = reachFrame != nullptr;
+}
+void fetchPictures() {
+  lastPicPoll = millis();
+  HTTPClient http; if (!get("/board/pictures", http)) return;
+  if (http.GET() != 200) { http.end(); return; }
+  JsonDocument d; if (deserializeJson(d, http.getString())) { http.end(); return; } http.end();
+  String newest = nPics ? pics[0].id : "";
+  nPics = 0;
+  for (JsonObject p : d["pictures"].as<JsonArray>()) { if (nPics >= 20) break; pics[nPics].id = (const char *)(p["id"] | ""); pics[nPics].name = (const char *)(p["name"] | ""); pics[nPics].caption = (const char *)(p["caption"] | ""); nPics++; }
+  if (nPics && pics[0].id != newest) picIdx = 0;     // something new: show it first
+  if (picIdx >= nPics) picIdx = 0;
+}
+bool loadPicture() {
+  if (!nPics) return false;
+  if (picLoaded == pics[picIdx].id && picData) return true;
+  if (!picData) picData = (uint8_t *)ps_malloc(48400);
+  HTTPClient http; if (!picData || !get("/board/picture?id=" + pics[picIdx].id, http)) return false;
+  bool ok = http.GET() == 200 && readAll(http, picData, 48400); http.end();
+  picLoaded = ok ? pics[picIdx].id : "";
+  return ok;
+}
+int wrapLines(Glyph *g, const String &text, int max, int n, String *out);
+void centred(Glyph *g, const String &t, int base);
+// the page in black and white first (frame, words, status), then widened to 4 greys with the picture laid in
+bool showReach() {
+  if (!haveReachKit || !haveKit || !nPics || !loadPicture()) return false;
+  memset(bw, 0xFF, BW);
+  blit(reachFrame, 0, 0, PW, PH);
+  int save = songCx; songCx = rCx;
+  String nm[1]; if (wrapLines(songF.g, "From " + pics[picIdx].name, rMax, 1, nm)) centred(songF.g, nm[0], rName);
+  String cap[8]; int n = wrapLines(artistF.g, pics[picIdx].caption, rMax, min(rLines, 8), cap);
+  for (int i = 0; i < n; i++) centred(artistF.g, cap[i], rCap + i * rLh);
+  songCx = save;
+  drawStatus();
+  for (int i = 0; i < 384000; i++) { int lvl = (bw[i >> 3] & (0x80 >> (i & 7))) ? 3 : 0; if ((i & 3) == 0) scratch[i >> 2] = 0; scratch[i >> 2] |= lvl << (6 - 2 * (i & 3)); }
+  for (int y = 0; y < rPicS; y++) for (int x = 0; x < rPicS; x++) {
+    int sx = x * 440 / rPicS, sy = y * 440 / rPicS, si = sy * 440 + sx;
+    int lvl = (picData[si >> 2] >> (6 - 2 * (si & 3))) & 3;
+    int X, Y; mapXY(rPicX + x, rPicY + y, X, Y); int i = Y * 800 + X;
+    scratch[i >> 2] = (scratch[i >> 2] & ~(0xC0 >> (2 * (i & 3)))) | (lvl << (6 - 2 * (i & 3)));
+  }
+  EPD_3IN97_Show4Gray(scratch, bw);
+  memset(bw, 0xFF, BW);
+  return true;
+}
 void show() {
+  reachShown = false;
+  if (curPage == 4 && curSub == -1) {
+    if (WiFi.status() == WL_CONNECTED && (!lastPicPoll || millis() - lastPicPoll > 60000)) { if (!haveReachKit) fetchReachKit(); fetchPictures(); }
+    if (showReach()) { reachShown = true; partials = 0; return; }
+  }
   if (curPage == 3 && curSub == -1) {
     if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 8000) pollPlaying();
     shownActive = songActive() && haveKit; shownKey = songId + (songLiked ? "+" : "");
@@ -345,6 +411,7 @@ void refreshMusic() {
 void tickStatus() {
   if (curPage == 2 && curSub == -1) return;              // the clock page ticks itself
   if (curPage == 3 && curSub == -1 && shownActive) return; // so does the music page
+  if (reachShown) return;                                   // a picture page in greys: it updates when it's next drawn
   View *v = findView(curPage, curSub); if (!v || v->grey || !haveGlyphs || !timeKnown()) return;
   if ((int)(time(nullptr) / 60) == lastStatusMin && batPct == lastStatusPct) return;
   memcpy(scratch, bw, BW);
@@ -506,7 +573,7 @@ bool poll() {
   { const char *sn = s["chime"]["sound"] | "bells"; chosenSound = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
   volume = s["chime"]["volume"] | 6; fadeIn = s["chime"]["fade_in_seconds"] | 30;
   JsonObject b = s["board"];
-  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 3);
+  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = constrain((int)(b["start_page"] | 0), 0, 4);
   nightOn = b["night_on"] | false; nightFrom = hm(b["night_from"] | "23:30"); nightTo = hm(b["night_to"] | "06:30");
   bool newFlip = b["flip"] | false;
 
@@ -521,7 +588,7 @@ bool poll() {
   if (id == editionId && newFlip == flip) return true;
   bool land = !strcmp(ed["orientation"] | "portrait", "landscape");
   if (land != landscape) { landscape = land; PW = land ? 800 : 480; PH = land ? 480 : 800; haveKit = false; haveGlyphs = false; }
-  if (!haveGlyphs || id != editionId) { fetchGlyphs(); fetchKit(); }
+  if (!haveGlyphs || id != editionId) { fetchGlyphs(); fetchKit(); fetchReachKit(); }
   // download the pages that changed, into fresh buffers, then swap them in
   View next[24]; int n = 0;
   for (JsonObject v : ed["views"].as<JsonArray>()) {
@@ -539,7 +606,9 @@ bool poll() {
   for (int i = 0; i < nViews; i++) if (views[i].data) free(views[i].data);
   for (int i = 0; i < n; i++) views[i] = next[i];
   nViews = n; editionId = id; flip = newFlip;
-  curPage = startPage; curSub = -1;
+  // a new paper (a new day, or the evening edition) brings it to the start page; a redraw after a settings change doesn't
+  String paper = (const char *)(ed["paper"] | "");
+  if (paper != lastPaper) { curPage = startPage; curSub = -1; lastPaper = paper; }
   return true;
 }
 
@@ -659,6 +728,7 @@ void act(int k) {
   bool was = ringing || snoozeUntil || previewing;
   if (was) { onKey(k >= 3 ? 3 : k); return; }
   if (!musicOn() && k >= 4) k = 3;                 // elsewhere, hold or press twice = a press
+  if (curPage == 4 && curSub == -1 && k == 3 && nPics < 2) return;   // only one picture: nothing to flip to
   bool quiet = musicOn() && k >= 3;                // these redraw the music page themselves
   onKey(k);
   if (!quiet) pending = true;
@@ -674,10 +744,11 @@ void onKey(int k) {
     else { post(String("/board/skip?dir=") + (k == 5 ? "next" : "previous")); delay(700); pollPlaying(); refreshMusic(); }
     return;
   }
+  if (curPage == 4 && curSub == -1 && k >= 3) { if (nPics) picIdx = (picIdx + 1) % nPics; return; }
   int n = detailCount(curPage);
   if (k == 3) { if (curSub == -1 && n > 0) curSub = 0; else curSub = -1; }
   else if (curSub >= 0) curSub = (curSub + (k == 2 ? 1 : n - 1)) % n;
-  else { curPage = (curPage + (k == 2 ? 1 : 3)) % 4; }
+  else { curPage = (curPage + (k == 2 ? 1 : 4)) % 5; }
 }
 
 // ================================================================ start
@@ -756,6 +827,10 @@ void loop() {
   if (millis() - lastPing > 5000 && WiFi.status() == WL_CONNECTED && !pending) ping();
   bool night = inNight();
   if (millis() - lastBatRead > 30000) readBattery();
+  if (!night && !pending && curPage == 4 && curSub == -1 && WiFi.status() == WL_CONNECTED && millis() - lastPicPoll > 3 * 60000UL) {
+    String before = nPics ? pics[0].id : ""; fetchPictures();
+    if ((nPics ? pics[0].id : "") != before) show();
+  }
   if (!night && !pending) { tickClock(false); tickStatus(); }
   if (!night && !pending && curPage == 3 && curSub == -1) {
     if (WiFi.status() == WL_CONNECTED && millis() - lastSongPoll > 10000) pollPlaying();
@@ -763,7 +838,6 @@ void loop() {
   }
 
   // after 15 quiet minutes, go back to the page it wakes up on
-  if (!night && lastInput && millis() - lastInput > 15 * 60000UL && (curPage != startPage || curSub != -1) && !(curPage == 3 && songActive())) { lastInput = 0; curPage = startPage; curSub = -1; show(); }
 
   if (millis() - lastPoll > 5 * 60000UL || !lastPoll) {
     lastPoll = millis();

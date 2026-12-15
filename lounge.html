@@ -206,6 +206,15 @@
   .course.new code { color: var(--brass); }
   .artrow { grid-template-columns: 1fr auto; }
   .artrow small { display: block; color: var(--muted); font-size: .72rem; }
+  .pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 12px; margin-top: 10px; }
+  .pics figure { margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  .pics figure.pending { border-color: var(--brass); }
+  .pics canvas { width: 100%; aspect-ratio: 1; display: block; border-radius: 3px; image-rendering: pixelated; }
+  .pics figcaption { font-size: .78rem; margin: 6px 0; line-height: 1.35; }
+  .pics figcaption small { display: block; color: var(--muted); }
+  .pics .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pics .acts button { flex: 1; font: inherit; font-size: .72rem; padding: 5px 4px; border-radius: 4px; border: 1px solid var(--line); background: none; color: var(--cream); cursor: pointer; }
+  .pics .acts button.ok { border-color: var(--brass); color: var(--brass); }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
   .field { margin-top: 22px; }
   .field label { display: flex; justify-content: space-between; font-size: .72rem; letter-spacing: .24em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
@@ -860,7 +869,7 @@
         <div class="panel">
           <span class="eyebrow">The board</span>
           <div class="field"><label>Clock updates every</label><div class="seg small" id="psClock"><button type="button" data-v="1">1 min</button><button type="button" data-v="5">5 min</button><button type="button" data-v="15">15 min</button></div></div>
-          <div class="field"><label>Wakes up on</label><div class="seg small" id="psStart"><button type="button" data-v="0">The paper</button><button type="button" data-v="1">Today's work</button><button type="button" data-v="2">Right now</button><button type="button" data-v="3">Music</button></div></div>
+          <div class="field"><label>Wakes up on</label><div class="seg small" id="psStart"><button type="button" data-v="0">The paper</button><button type="button" data-v="1">Today's work</button><button type="button" data-v="2">Right now</button><button type="button" data-v="3">Music</button><button type="button" data-v="4">Reach</button></div></div>
           <div class="row-sw" style="margin-top:22px"><span>Night mode <small>screen freezes, no chime</small></span><label class="sw"><input type="checkbox" id="psNightOn"><span></span></label></div>
           <div class="two"><div class="field"><label for="psNightFrom">From</label><input type="time" id="psNightFrom"></div><div class="field"><label for="psNightTo">Until</label><input type="time" id="psNightTo"></div></div>
           <div class="field"><label>The board</label><div class="seg small" id="psOrient"><button type="button" data-v="portrait">Standing up</button><button type="button" data-v="landscape">Lying down</button></div></div>
@@ -872,6 +881,9 @@
             <form class="add-row" id="boardPair"><input inputmode="numeric" maxlength="7" placeholder="Code on the board's screen" aria-label="Pairing code"><button class="btn-brass">Pair</button></form>
             <p class="hint">New board? <a href="board/" style="color:var(--brass)">Install it from a computer</a>, then type the code it shows.</p>
             <p class="hint" id="spotifyStatus"></p>
+            <span class="eyebrow" style="display:block;margin-top:22px">Pictures for the Reach page</span>
+            <p class="hint">Sent from joban.me/reach. Nothing shows on the board until you approve it.</p>
+            <div class="pics" id="picList"></div>
           </div>
         </div>
       </div>
@@ -1014,7 +1026,7 @@
   <button class="btn-brass" id="save">Save</button>
 </div>
 
-<script src="eink.js?v=13"></script>
+<script src="eink.js?v=14"></script>
 <script src="pit-bar.js"></script>
 <script>
 const API = "https://lounge.jobanxy.workers.dev";
@@ -1080,7 +1092,7 @@ async function loadPaper() {
     const [e, s] = await Promise.all([api("/paper/edition"), api("/paper/settings")]);
     edition = e.edition; settings = s.settings; sha = s.sha;
     if (settings?.board && einkPage === 0) einkPage = settings.board.start_page || 0; // the board wakes on this page
-    renderEdition(); renderSettings(); renderPaperSettings(); updateAlarmTag(); boardStatus();
+    renderEdition(); renderSettings(); renderPaperSettings(); updateAlarmTag(); boardStatus(); loadPictures();
     if (location.hash === "#study") loadStudy();
   } catch (err) { $("clipDate").textContent = err.message; }
 }
@@ -1091,7 +1103,7 @@ let einkPage = 0, einkActual = false, dailyPreview = null, artSeed = Math.floor(
 function renderEdition(flash) {
   const ed = edition || {};
   $("clipDate").textContent = ed.date ? `${ed.date} edition · printed ${ed.updated || ""} · ${settings?.board?.orientation === "landscape" ? "800 × 480 e-ink, lying down" : "480 × 800 e-ink, standing up"}` : "No edition yet";
-  window.einkEd = { ...ed, ...(dailyPreview ? { daily: dailyPreview } : {}), orientation: settings?.board?.orientation || "portrait", alarm: settings?.alarm || ed.alarm, chime: settings?.chime || ed.chime, snooze_minutes: settings?.snooze_minutes || ed.snooze_minutes };
+  window.einkEd = { ...ed, ...(dailyPreview ? { daily: dailyPreview } : {}), reach: reachLatest, orientation: settings?.board?.orientation || "portrait", alarm: settings?.alarm || ed.alarm, chime: settings?.chime || ed.chime, snooze_minutes: settings?.snooze_minutes || ed.snooze_minutes };
   $("einkBoard").classList.toggle("land", window.einkEd.orientation === "landscape");
   Eink.refresh($("einkCanvas"), window.einkEd, einkPage, flash, einkSub);
   $("einkPage").textContent = Eink.PAGES[einkPage] + (einkSub != null ? " · full" : "");
@@ -1420,6 +1432,40 @@ function renderSettings() {
   bindRange("snooze", settings.snooze_minutes, (v) => (settings.snooze_minutes = v), (v) => v + " min");
 }
 
+
+// ---------- pictures for the Reach page ----------
+// a sent picture is 440 x 440 at 2 bits a pixel; draw it as the board would
+function picCanvas(b64) {
+  const S = 440, c = document.createElement("canvas"); c.width = c.height = S;
+  const x = c.getContext("2d"), d = x.createImageData(S, S), raw = atob(b64);
+  for (let i = 0; i < S * S; i++) { const v = ((raw.charCodeAt(i >> 2) >> (6 - 2 * (i & 3))) & 3) * 85; d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
+  x.putImageData(d, 0, 0); return c;
+}
+var reachLatest = null; // var: renderEdition can run before this line does
+async function loadPictures() {
+  let list = [];
+  try { list = (await api("/paper/pictures")).pictures || []; } catch (e) { $("picList").textContent = e.message; return; }
+  const box = $("picList"); box.innerHTML = "";
+  if (!list.length) box.innerHTML = '<p class="hint">None yet.</p>';
+  const first = list.find((p) => p.status === "approved");
+  reachLatest = first ? { name: first.name, caption: first.caption, src: true, img: picCanvas(first.data) } : null;
+  for (const p of list) {
+    const f = document.createElement("figure"); f.className = p.status;
+    f.appendChild(picCanvas(p.data));
+    const cap = document.createElement("figcaption");
+    cap.textContent = p.name + (p.caption ? ": " + p.caption : "");
+    const sm = document.createElement("small"); sm.textContent = (p.status === "pending" ? "Waiting for you · " : p.status === "approved" ? "On the board · " : "Declined · ") + new Date(p.at).toLocaleDateString("en-CA", { month: "short", day: "numeric" });
+    cap.appendChild(sm); f.appendChild(cap);
+    const acts = document.createElement("div"); acts.className = "acts";
+    const btn = (label, action, cls) => { const b = document.createElement("button"); b.type = "button"; b.textContent = label; if (cls) b.className = cls;
+      b.onclick = async () => { b.disabled = true; try { await api("/paper/pictures", { method: "POST", body: JSON.stringify({ id: p.id, action }) }); loadPictures(); } catch (e) { b.textContent = e.message; } }; acts.appendChild(b); };
+    if (p.status !== "approved") btn("Approve", "approved", "ok");
+    if (p.status === "pending") btn("Decline", "declined");
+    btn("Delete", "delete");
+    f.appendChild(acts); box.appendChild(f);
+  }
+  if (window.einkEd) { window.einkEd.reach = reachLatest; if (einkPage === 4) renderEdition(); }
+}
 
 // ---------- the board: paired? last seen? ----------
 async function boardStatus() {
