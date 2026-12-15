@@ -11,8 +11,8 @@
   const SERIF = 'Literata, Georgia, serif', SANS = '"Atkinson Hyperlegible", Arial, sans-serif';
   // every app has a page number; the home screen (11) lays them out like a phone
   const PAGES = ["The Paper", "Work", "Clock", "Spotify", "Reach", "Weather", "Daily corner", "Emails", "View art", "Tarot", "Alarm", "Home"];
-  const HOME = 11, BUILT = [0, 1, 2, 3, 4, 5, 6, 7, 8];
-  const GRID = [0, 5, 3, 1, 4, 2, 6, 7, 8];            // reading order on the home screen (rest: empty squares for now)
+  const HOME = 11, BUILT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const GRID = [0, 5, 3, 1, 4, 2, 6, 7, 8, 10, 9];            // reading order on the home screen (rest: empty squares for now)
 
   const SAMPLE = {
     shift: { where: "Timberline", time: "10:00 AM - 6:00 PM" },
@@ -67,6 +67,8 @@
     const t = page === HOME ? "Turn: choose  -  Press: open"
       : music ? "Turn: skip  -  Press: like  -  Hold: home"
       : page === 4 && (ed0.reach || !BOARD) ? "Turn: next picture  -  Hold: home"
+      : page === 9 ? "Press: draw a card  -  Hold: home"
+      : page === 10 ? "Turn: choose  -  Press: change  -  Hold: home"
       : n > 1 ? "Turn: next  -  Hold: home" : "Hold: home";
     let z = 14; ctx.font = `${z}px ${SANS}`;
     const room = W - M - x0 - (n > 1 && !beside ? 20 * n + 10 : 0);
@@ -509,6 +511,48 @@
   }
   function artApp(ctx, ed) { painting(ctx, galleryOf(ed)[0]); }
 
+  // ---- Tarot and Alarm: the board fills these in itself; here are their frames and where things go ----
+  const appLayout = () => LAND ? {
+    tarot: { img: [48, 22, 236, 404], head: 70, cx: 300 + (W - M - 300) / 2, name: 160, cap: 200, lh: 26, lines: 7, max: W - M - 300 - 10 },
+    alarm: { head: 46, hint: 88, top: 98, rowH: 47, base: 32, x: M, right: W - M },
+  } : {
+    tarot: { img: [120, 96, 240, 410], head: 56, cx: W / 2, name: 560, cap: 598, lh: 26, lines: 4, max: W - 2 * M },
+    alarm: { head: 56, hint: 112, top: 134, rowH: 84, base: 52, x: M, right: W - M },
+  };
+  function header(ctx, t, L) {
+    if (LAND && L.cx) { ctx.font = `bold 34px ${SERIF}`; ctx.textAlign = "center"; ctx.fillText(t, L.cx, L.head); ctx.textAlign = "left"; rule(ctx, L.head + 14, 2, L.cx - L.max / 2); }
+    else { ctx.font = `bold 36px ${SERIF}`; ctx.fillText(t, M, L.head); rule(ctx, L.head + 16, 3); rule(ctx, L.head + 22); }
+  }
+  function tarot(ctx, ed) {
+    const L = appLayout().tarot;
+    header(ctx, "Tarot", L);
+    if (BOARD) return;                                 // the board deals the card itself
+    const c = ed.tarot || { name: "The Star", meaning: "Hope after a rough patch. Things get lighter.", sample: true };
+    const [x, y, w, h] = L.img;
+    ctx.lineWidth = 1; ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+    pics.push({ box: [x, y, w, h], img: c.art ? artCache.get(c.art) : null });
+    if (c.sample) sample(ctx, W - M, 30);
+    ctx.textAlign = "center";
+    ctx.font = `bold 30px ${SERIF}`; ctx.fillText(ascii(c.name), L.cx, L.name);
+    ctx.font = `20px ${SANS}`; wrap(ctx, ascii(c.meaning), L.max, L.lines).forEach((l, i) => ctx.fillText(l, L.cx, L.cap + i * L.lh));
+    ctx.textAlign = "left";
+  }
+  const DAYS7 = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
+  const t12 = (v) => { if (!v || v === "off") return "Off"; const [h, m] = v.split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  function alarmApp(ctx, ed) {
+    const L = appLayout().alarm;
+    header(ctx, "Alarm", L);
+    ctx.font = `16px ${SANS}`; ctx.fillText("Turn to choose a day. Press to change it.", M, L.hint);
+    if (BOARD) return;                                 // the board writes the days and times itself
+    const days = ed.alarm || {};
+    DAYS7.forEach(([k, name], i) => {
+      const y = L.top + i * L.rowH;
+      if (i) rule(ctx, y);
+      ctx.font = `20px ${SANS}`; ctx.fillText(name, L.x, y + L.base);
+      ctx.font = `bold 30px ${SERIF}`; ctx.textAlign = "right"; ctx.fillText(t12(days[k]), L.right, y + L.base); ctx.textAlign = "left";
+    });
+  }
+
   // ---- page 5: Reach. Pictures people send from joban.me (once Joban approves them) ----
   let REACH;
   const reachLayout = () => (REACH = LAND
@@ -674,7 +718,7 @@
     pics = [];
     const views = DETAILS[page] ? DETAILS[page](ed) : null;
     if (sub != null && views) { sub = Math.min(sub, views.length - 1); views[sub](ctx); footer(ctx, page, sub); }
-    else { ({ 0: LAND ? paperL : paper, 1: LAND ? workL : work, 2: LAND ? nowL : now, 3: music, 4: reach, 5: weather, 6: dailyApp, 7: emailsApp, 8: artApp, 11: home }[page] || home)(ctx, ed); footer(ctx, page); }
+    else { ({ 0: LAND ? paperL : paper, 1: LAND ? workL : work, 2: LAND ? nowL : now, 3: music, 4: reach, 5: weather, 6: dailyApp, 7: emailsApp, 8: artApp, 9: tarot, 10: alarmApp, 11: home }[page] || home)(ctx, ed); footer(ctx, page); }
     for (const { box: [x, y, w, h], img, contain } of pics) {
       if (!img) { sampleArt(ctx, [x, y, w, h]); continue; }
       if (contain) { ctx.drawImage(img, x, y, w, h); continue; } // the whole picture
@@ -704,7 +748,7 @@
   ].map((f) => document.fonts.load(f))).catch(() => {}) : Promise.resolve();
   // the e-ink full refresh: a black flash, then the new page
   function refresh(canvas, ed, page, flash, sub) {
-    for (const url of [ed && ed.daily && ed.daily.art, ed && ed.playing && ed.playing.art, ...((ed && ed.gallery) || []).map((a) => a.art)]) loadArt(url, () => draw(canvas, ed, page, sub));
+    for (const url of [ed && ed.daily && ed.daily.art, ed && ed.playing && ed.playing.art, ed && ed.tarot && ed.tarot.art, ...((ed && ed.gallery) || []).map((a) => a.art)]) loadArt(url, () => draw(canvas, ed, page, sub));
     if (!flash) { draw(canvas, ed, page, sub); fontsReady.then(() => draw(canvas, ed, page, sub)); return; }
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
@@ -775,5 +819,5 @@
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[((y + y0) * 160 + x + x0) * 4] < 190) bytes[y * rb + (x >> 3)] |= 0x80 >> (x & 7);
       return { adv, w, h, ox: x0 - 20, oy: y0 - 120, bits: btoa(String.fromCharCode(...bytes)) };
   }
-  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, reachKit, HOME, BUILT, GRID, homeLayout: (o) => { orient(o); return homeLayout(); }, fontsReady: () => fontsReady };
+  window.Eink = { W, H, PAGES, draw, refresh, previewArt, SAMPLE_DAILY, detailCount, clockGlyphs, playingKit, reachKit, appsKit: (o) => { orient(o); return appLayout(); }, HOME, BUILT, GRID, homeLayout: (o) => { orient(o); return homeLayout(); }, fontsReady: () => fontsReady };
 })();

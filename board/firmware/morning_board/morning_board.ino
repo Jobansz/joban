@@ -9,6 +9,7 @@
 //   - shows pictures people sent from joban.me/reach once Joban approves them,
 //   - opens on a home screen of apps, like a phone: turn moves the highlight, press opens,
 //     hold the wheel anywhere to go back home; inside an app, turning browses it,
+//   - Tarot (press to draw a card) and Alarm (turn to choose a day, press to change it, saved to the Lounge),
 //   - turns pages with the side wheel (turn = page, press = read in full / back),
 //   - rings the alarm through the speaker (press = snooze, turn = stop),
 //   - and updates itself over Wi-Fi when a new version is published on joban.me.
@@ -36,7 +37,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 13
+#define FW_VERSION 14
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -64,6 +65,13 @@ struct View { int page, sub; bool grey; String file, sha; uint8_t *data; };
 View views[32]; int nViews = 0;
 const int HOME = 11;
 struct Cell { int x, y, w, h, page; }; Cell cells[20]; int nCells = 0, homeSel = 0;
+// Tarot and Alarm
+int tImg[4], tCx, tName, tCap, tLh, tLines, tMax, aHead, aHint, aTop, aRowH, aBase, aX, aRight; bool haveApps = false;
+String cardName = "", cardMeaning = "", cardDay = ""; uint8_t *cardBits = nullptr; bool cardHasArt = false;
+int alarmSel = 0, editMin = -1; bool editing = false;
+const char *DAY_KEYS[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
+const char *DAY_NAMES[7] = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" };
+bool fetchApps(); bool dealCard(bool random); void expandView(struct View *v); void drawTarot(); void drawAlarm(); void alarmKey(int k);
 String editionId = "", lastPaper = "";
 uint8_t *bw = nullptr, *bwBefore = nullptr, *scratch = nullptr;
 int curPage = HOME, curSub = -1;             // sub -1 = the page itself
@@ -357,6 +365,18 @@ bool showReach() {
 }
 void show() {
   reachShown = false;
+  if ((curPage == 9 || curPage == 10) && curSub == -1) {
+    View *v = findView(curPage, -1);
+    if (v && !v->grey && haveKit && (haveApps || fetchApps())) {
+      String today = timeKnown() ? String((int)(time(nullptr) / 86400)) : "";
+      if (curPage == 9 && cardDay != today) { if (dealCard(false)) cardDay = today; }
+      expandView(v);
+      if (curPage == 9) drawTarot(); else { editing = false; drawAlarm(); }
+      drawStatus();
+      EPD_3IN97_ShowBW(bw); partials = 0;
+      return;
+    }
+  }
   if (curPage == 4 && curSub == -1) {
     if (WiFi.status() == WL_CONNECTED && (!lastPicPoll || millis() - lastPicPoll > 60000)) { if (!haveReachKit) fetchReachKit(); fetchPictures(); }
     if (showReach()) { reachShown = true; partials = 0; return; }
@@ -522,12 +542,21 @@ int jpegDraw(JPEGDRAW *p) {
   return 1;
 }
 String urlEncode(const String &s) { String o; char b[4]; for (char c : s) { if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') o += c; else { snprintf(b, 4, "%%%02X", (uint8_t)c); o += b; } } return o; }
-bool fetchArt(const String &url) {
-  if (!artS) return false;
+// a picture from Bernard's relay: JPEG -> grey -> sized to cover w x h -> Floyd-Steinberg to black and white
+// (out: w*h bytes, 1 = black; made if null)
+bool fetchImage(const String &url, int W, int H, uint8_t *&out) {
+  if (W <= 0 || H <= 0) return false;
   HTTPClient http; if (!get("/board/art?u=" + urlEncode(url), http)) return false;
   if (http.GET() != 200) { http.end(); return false; }
-  int len = http.getSize(); if (len <= 0 || len > 400000) { http.end(); return false; }
-  uint8_t *jpg = (uint8_t *)ps_malloc(len); bool ok = jpg && readAll(http, jpg, len); http.end();
+  int len = http.getSize(); const int CAP = 400000;
+  uint8_t *jpg = (uint8_t *)ps_malloc(len > 0 ? len : CAP); bool ok = jpg;
+  if (ok && len > 0 && len <= CAP) ok = readAll(http, jpg, len);
+  else if (ok) {                                       // no length given: read until the server's done
+    WiFiClient *st = http.getStreamPtr(); len = 0; uint32_t t0 = millis();
+    while ((http.connected() || st->available()) && len < CAP && millis() - t0 < 20000) { int a = st->available(); if (a > 0) len += st->readBytes(jpg + len, min(a, CAP - len)); else delay(5); }
+    ok = len > 0;
+  }
+  http.end();
   if (!ok) { free(jpg); return false; }
   static JPEGDEC jpeg;
   if (!jpeg.openRAM(jpg, len, jpegDraw)) { free(jpg); return false; }
@@ -536,25 +565,104 @@ bool fetchArt(const String &url) {
   free(greyImg); greyImg = (uint8_t *)ps_calloc(greyW * greyH, 1);
   ok = greyImg && jpeg.decode(0, 0, 0); jpeg.close(); free(jpg);
   if (!ok) return false;
-  // cover the box, centred, then Floyd-Steinberg
-  int16_t *e = (int16_t *)ps_malloc(artS * artS * 2); if (!e) return false;
-  float sc = max((float)artS / greyW, (float)artS / greyH);
-  float ox = (greyW - artS / sc) / 2, oy = (greyH - artS / sc) / 2;
-  for (int y = 0; y < artS; y++) for (int x = 0; x < artS; x++) {
+  int16_t *e = (int16_t *)ps_malloc(W * H * 2); if (!e) return false;
+  float sc = max((float)W / greyW, (float)H / greyH);
+  float ox = (greyW - W / sc) / 2, oy = (greyH - H / sc) / 2;
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
     int sx = constrain((int)(ox + x / sc), 0, greyW - 1), sy = constrain((int)(oy + y / sc), 0, greyH - 1);
-    e[y * artS + x] = greyImg[sy * greyW + sx];
+    e[y * W + x] = greyImg[sy * greyW + sx];
   }
-  if (!artBits) artBits = (uint8_t *)ps_malloc(artS * artS);
-  for (int y = 0; y < artS; y++) for (int x = 0; x < artS; x++) {
-    int i = y * artS + x, old = e[i], v = old < 128 ? 0 : 255, err = old - v;
-    artBits[i] = v == 0;
-    if (x + 1 < artS) e[i + 1] += err * 7 / 16;
-    if (y + 1 < artS) { if (x) e[i + artS - 1] += err * 3 / 16; e[i + artS] += err * 5 / 16; if (x + 1 < artS) e[i + artS + 1] += err / 16; }
+  if (!out) out = (uint8_t *)ps_malloc(W * H);
+  if (!out) { free(e); return false; }
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+    int i = y * W + x, old = e[i], v = old < 128 ? 0 : 255, err = old - v;
+    out[i] = v == 0;
+    if (x + 1 < W) e[i + 1] += err * 7 / 16;
+    if (y + 1 < H) { if (x) e[i + W - 1] += err * 3 / 16; e[i + W] += err * 5 / 16; if (x + 1 < W) e[i + W + 1] += err / 16; }
   }
   free(e);
   return true;
 }
-// what's on Spotify right now
+bool fetchArt(const String &url) { return artS && fetchImage(url, artS, artS, artBits); }
+
+// ---------- Tarot and Alarm ----------
+bool fetchApps() {
+  HTTPClient http; if (!get("/board/kit?which=apps", http)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  JsonDocument d; if (deserializeJson(d, http.getString())) { http.end(); return false; } http.end();
+  JsonObject t = d["tarot"], a = d["alarm"];
+  for (int i = 0; i < 4; i++) tImg[i] = t["img"][i];
+  tCx = t["cx"]; tName = t["name"]; tCap = t["cap"]; tLh = t["lh"]; tLines = t["lines"] | 4; tMax = t["max"];
+  aHead = a["head"]; aHint = a["hint"]; aTop = a["top"]; aRowH = a["rowH"]; aBase = a["base"]; aX = a["x"]; aRight = a["right"];
+  return haveApps = tMax > 0 && aRowH > 0;
+}
+bool dealCard(bool random) {
+  HTTPClient http; if (!get(String("/board/tarot?pick=") + (random ? "random" : "today"), http)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  JsonDocument d; if (deserializeJson(d, http.getString())) { http.end(); return false; } http.end();
+  cardName = (const char *)(d["name"] | ""); cardMeaning = (const char *)(d["meaning"] | "");
+  String art = d["art"] | "";
+  cardHasArt = art.length() && fetchImage(art, tImg[2], tImg[3], cardBits);
+  return cardName.length();
+}
+// lay a server page into bw (black/white pages only)
+void expandView(View *v) {
+  memset(bw, 0xFF, BW);
+  for (int y = 0; y < 480; y++) for (int x = 0; x < 800; x++) {
+    int i = y * 800 + x;
+    if (((v->data[i >> 2] >> (6 - 2 * (i & 3))) & 3) < 2) { int X = flip ? 799 - x : x, Y = flip ? 479 - y : y; bw[Y * 100 + (X >> 3)] &= ~(0x80 >> (X & 7)); }
+  }
+}
+void drawTarot() {
+  const int x = tImg[0], y = tImg[1], w = tImg[2], h = tImg[3];
+  for (int i = -1; i <= w; i++) { bwSet(x + i, y - 1, true); bwSet(x + i, y + h, true); }
+  for (int j = -1; j <= h; j++) { bwSet(x - 1, y + j, true); bwSet(x + w, y + j, true); }
+  if (cardHasArt && cardBits) for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) { if (cardBits[j * w + i]) bwSet(x + i, y + j, true); }
+  int save = songCx; songCx = tCx;
+  String nm[1]; if (wrapLines(songF.g, cardName, tMax, 1, nm)) centred(songF.g, nm[0], tName);
+  String lines[8]; int n = wrapLines(artistF.g, cardMeaning, tMax, min(tLines, 8), lines);
+  for (int i = 0; i < n; i++) centred(artistF.g, lines[i], tCap + i * tLh);
+  songCx = save;
+}
+String alarmText(int m) { if (m < 0) return "Off"; char b[12]; snprintf(b, sizeof b, "%d:%02d %s", (m / 60 + 11) % 12 + 1, m % 60, m < 720 ? "AM" : "PM"); return b; }
+int wdayOf(int i) { return (i + 1) % 7; }               // Monday is row 0; tm_wday counts from Sunday
+void drawAlarm() {
+  // the hint line says what the wheel does right now
+  for (int y = aHint - 16; y < aHint + 6; y++) for (int x = aX; x < aRight; x++) bwSet(x, y, false);
+  drawText(artistF.g, editing ? "Turn to change it. Press to save." : "Turn to choose a day. Press to change it.", aX, aHint);
+  for (int i = 0; i < 7; i++) {
+    int y = aTop + i * aRowH;
+    for (int yy = y + 1; yy < y + aRowH; yy++) for (int x = aX - 6; x < aRight + 6; x++) bwSet(x, yy, false);
+    if (i) for (int x = aX; x < aRight; x++) bwSet(x, y, true);
+    int m = (editing && i == alarmSel) ? editMin : alarmAt[wdayOf(i)];
+    drawText(artistF.g, DAY_NAMES[i], aX, y + aBase);
+    String t = (editing && i == alarmSel) ? "< " + alarmText(m) + " >" : alarmText(m);
+    drawText(songF.g, t, aRight - textWidth(songF.g, t), y + aBase);
+    if (i == alarmSel) for (int yy = y + 4; yy < y + aRowH - 3; yy++) for (int x = aX - 6; x < aRight + 6; x++) {   // the chosen day, inside out
+      int X, Y; mapXY(x, yy, X, Y); bw[Y * 100 + (X >> 3)] ^= 0x80 >> (X & 7);
+    }
+  }
+}
+void alarmKey(int k) {
+  memcpy(scratch, bw, BW);
+  if (k == 3) {
+    if (!editing) { editing = true; editMin = alarmAt[wdayOf(alarmSel)] >= 0 ? alarmAt[wdayOf(alarmSel)] : 7 * 60; }
+    else {
+      editing = false; alarmAt[wdayOf(alarmSel)] = editMin;
+      char t[8]; if (editMin < 0) strcpy(t, "off"); else snprintf(t, 8, "%02d:%02d", editMin / 60, editMin % 60);
+      HTTPClient http; if (get("/board/alarm", http)) { http.addHeader("Content-Type", "application/json"); http.POST(String("{\"day\":\"") + DAY_KEYS[alarmSel] + "\",\"time\":\"" + t + "\"}"); http.end(); }
+    }
+  } else if (editing) {
+    // 5-minute steps; one step past 11:55 PM (or before midnight) is Off
+    int d = k == 2 ? 5 : -5;
+    if (editMin < 0) editMin = d > 0 ? 0 : 23 * 60 + 55;
+    else { editMin += d; if (editMin < 0 || editMin >= 1440) editMin = -1; }
+  } else alarmSel = (alarmSel + (k == 2 ? 1 : 6)) % 7;
+  drawAlarm(); drawStatus();
+  EPD_3IN97_PartialFull(bw, scratch);
+}
+
+// what's on Spotify right now// what's on Spotify right now
 void pollPlaying() {
   lastSongPoll = millis();
   if (!haveKit) fetchKit();
@@ -595,7 +703,7 @@ bool poll() {
   { const char *sn = s["chime"]["sound"] | "bells"; chosenSound = !strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0; }
   volume = s["chime"]["volume"] | 6; fadeIn = s["chime"]["fade_in_seconds"] | 30;
   JsonObject b = s["board"];
-  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = b["start_page"] | HOME; if (!(startPage == HOME || (startPage >= 0 && startPage <= 8))) startPage = HOME;
+  clockEvery = max(1, (int)(b["clock_minutes"] | 1)); startPage = b["start_page"] | HOME; if (!(startPage >= 0 && startPage <= HOME)) startPage = HOME;
   nightOn = b["night_on"] | false; nightFrom = hm(b["night_from"] | "23:30"); nightTo = hm(b["night_to"] | "06:30");
   bool newFlip = b["flip"] | false;
 
@@ -613,7 +721,7 @@ bool poll() {
   if (id == editionId && newFlip == flip) return true;
   bool land = !strcmp(ed["orientation"] | "portrait", "landscape");
   if (land != landscape) { landscape = land; PW = land ? 800 : 480; PH = land ? 480 : 800; haveKit = false; haveGlyphs = false; }
-  if (!haveGlyphs || id != editionId) { fetchGlyphs(); fetchKit(); fetchReachKit(); }
+  if (!haveGlyphs || id != editionId) { fetchGlyphs(); fetchKit(); fetchReachKit(); fetchApps(); }
   // download the pages that changed, into fresh buffers, then swap them in
   View next[32]; int n = 0;
   for (JsonObject v : ed["views"].as<JsonArray>()) {
@@ -752,10 +860,15 @@ void act(int k) {
   bool was = ringing || snoozeUntil || previewing;
   if (was) { onKey(k >= 3 ? 3 : k); return; }
   lastInput = millis();
-  if (k == 4) { if (curPage != HOME) { curPage = HOME; curSub = -1; pending = true; } return; }   // hold: home
+  if (k == 4) { editing = false; if (curPage != HOME) { curPage = HOME; curSub = -1; pending = true; } return; }   // hold: home (an unsaved alarm change is dropped)
   if (curPage == HOME) {
     if (k == 3) { int pg = homeSel < nCells ? cells[homeSel].page : -1; if (pg >= 0) { curPage = pg; curSub = -1; pending = true; } }
     else moveHome(k == 2 ? 1 : -1);
+    return;
+  }
+  if (curPage == 10 && curSub == -1 && haveApps) { alarmKey(k); return; }
+  if (curPage == 9 && curSub == -1 && haveApps) {
+    if (k == 3) { if (dealCard(true)) { expandView(findView(9, -1)); drawTarot(); drawStatus(); EPD_3IN97_ShowBW(bw); } }   // a new card: a full refresh, so the last one leaves no shadow
     return;
   }
   if (onKey(k)) pending = true;
