@@ -74,6 +74,8 @@
   .reply .his { font-size: 16px; margin-top: 4px; line-height: 1.45; }
   .ask { width: 100%; max-width: 380px; margin-top: 44px; padding-top: 28px; border-top: 1px solid var(--line); text-align: center; }
   .ask h2 { font-size: 18px; font-weight: 600; }
+  .elsewhere { border-top: 1px dashed #6b6b6e; }
+  .dest { display: inline-block; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px; margin-bottom: 12px; }
   .pick { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 11px 22px; cursor: pointer; font-size: 15px; }
   .picwrap { margin-top: 16px; }
   #picPrev { width: 100%; max-width: 300px; aspect-ratio: 1; display: block; margin: 0 auto; background: #e9e7e1; border-radius: 6px; touch-action: none; cursor: grab; image-rendering: pixelated; }
@@ -117,7 +119,8 @@
   <section class="replies" id="replies" hidden></section>
 
   <!-- a picture for the e-ink board on his desk -->
-  <section class="ask pic">
+  <section class="ask pic elsewhere">
+    <span class="dest">Goes to his e-ink screen, not the clock</span>
     <h2>Send a picture</h2>
     <p class="sub" style="margin:0 auto 14px">It goes straight onto the e-ink screen on Joban's desk, in black, white and two greys.</p>
     <label class="pick" id="pickLbl"><input type="file" id="picFile" accept="image/*" hidden><span>Choose a photo</span></label>
