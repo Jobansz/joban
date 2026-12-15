@@ -37,7 +37,7 @@
 #include "es8311.h"
 #include "certs.h"
 
-#define FW_VERSION 14
+#define FW_VERSION 15
 static const char *API = "https://lounge.jobanxy.workers.dev";
 static const char *TZ_PACIFIC = "<-07>7";     // until Bernard says otherwise (BC: UTC-7 all year)
 char curTz[40] = "";
@@ -824,6 +824,7 @@ void preview(int id, int vol) {
   previewing = true; ringStart = millis(); ringing = true; previewUntil = millis() + 5000;
 }
 // every few seconds: has the Lounge asked for anything right now?
+bool newPicture = false;
 uint32_t lastInput = 0, lastPoll = 0, lastKeyAt = 0, firstPressAt = 0; int held = 0; bool pending = false, holdFired = false;
 NetworkClientSecure pingTls; HTTPClient pingHttp; uint32_t lastPing = 0;
 void ping() {
@@ -839,6 +840,7 @@ void ping() {
       preview(!strcmp(sn, "marimba") ? 1 : !strcmp(sn, "soft-rise") ? 2 : 0, d["chime"]["volume"] | 6);
     }
     if (d["update"] | false) lastPoll = 0;           // "update now" from the Lounge: check straight away
+    if (d["picture"] | false) newPicture = true;      // someone just sent a picture: show it if Reach is open
   }
   pingHttp.end();
 }
@@ -961,6 +963,7 @@ void loop() {
   if (millis() - lastPing > 5000 && WiFi.status() == WL_CONNECTED && !pending) ping();
   bool night = inNight();
   if (millis() - lastBatRead > 30000) readBattery();
+  if (newPicture) { newPicture = false; lastPicPoll = 0; if (curPage == 4 && curSub == -1 && !pending) { fetchPictures(); show(); } }
   if (!night && !pending && curPage == 4 && curSub == -1 && WiFi.status() == WL_CONNECTED && millis() - lastPicPoll > 3 * 60000UL) {
     String before = nPics ? pics[0].id : ""; fetchPictures();
     if ((nPics ? pics[0].id : "") != before) show();
