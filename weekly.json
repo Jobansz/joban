@@ -1,10 +1,17 @@
 {
-  "week_of": "December 7",
-  "updated": "2026-12-08T04:35:25.079Z",
-  "changes": 0,
-  "projects": [],
+  "week_of": "December 15",
+  "updated": "2026-12-15T12:11:21.611Z",
+  "changes": 20,
+  "projects": [
+    "joban"
+  ],
   "new_pages": [],
-  "headline": "A quiet week in the workshop",
-  "body": "Nothing new shipped this week. Probably exams or shifts. Back at it soon.",
-  "items": []
+  "headline": "The e-ink morning paper keeps getting better",
+  "body": "I've been iterating on my e-ink morning paper, a small screen that shows the day at a glance. The latest round added time and battery across the top, a music page with album art and a live progress bar, and chimes. It's still a work in progress, and I'm enjoying every fiddly bit of it.",
+  "items": [
+    "Time and battery shown across every page",
+    "Full-width album art with a live progress bar",
+    "Chimes that play on the board itself",
+    "Tick off today's to-dos right on the screen"
+  ]
 }
